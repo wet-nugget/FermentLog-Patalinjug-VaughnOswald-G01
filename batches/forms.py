@@ -3,10 +3,14 @@ from decimal import Decimal
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db.models import Q
+from django.utils import timezone
 
 from accounts.forms import apply_control_classes
 
 from .models import FermentType, JarBatch, RatioTemplate
+
+MAX_JAR_CAPACITY_ML = Decimal("100000.00")
+MAX_DURATION_DAYS = 3650
 
 
 class RatioCalculatorForm(forms.Form):
@@ -122,6 +126,19 @@ class FermentTypeForm(forms.ModelForm):
             else:
                 field.widget.attrs["class"] = "form-check-input"
 
+    def clean_name(self) -> str:
+        name = (self.cleaned_data.get("name") or "").strip()
+        if not name:
+            raise ValidationError("Enter a ferment category name.")
+        existing = FermentType.objects.filter(name__iexact=name)
+        if self.instance and self.instance.pk:
+            existing = existing.exclude(pk=self.instance.pk)
+        if existing.exists():
+            raise ValidationError(
+                f"A ferment category named '{name}' already exists (case-insensitive)."
+            )
+        return name
+
 
 class RatioTemplateForm(forms.ModelForm):
     """Administrator form for creating or updating standard salt/sugar ratio presets."""
@@ -140,7 +157,9 @@ class RatioTemplateForm(forms.ModelForm):
             "name": forms.TextInput(attrs={"placeholder": "e.g. 2.5% Spicy Radish Brine"}),
             "salt_ratio": forms.NumberInput(attrs={"step": "0.01", "min": "0", "max": "100"}),
             "sugar_ratio": forms.NumberInput(attrs={"step": "0.01", "min": "0", "max": "100"}),
-            "default_duration_days": forms.NumberInput(attrs={"min": "0"}),
+            "default_duration_days": forms.NumberInput(
+                attrs={"min": "0", "max": str(MAX_DURATION_DAYS)}
+            ),
         }
 
     def __init__(self, *args, **kwargs):
@@ -150,6 +169,69 @@ class RatioTemplateForm(forms.ModelForm):
                 apply_control_classes({name: field})
             else:
                 field.widget.attrs["class"] = "form-check-input"
+
+    def clean_name(self) -> str:
+        name = (self.cleaned_data.get("name") or "").strip()
+        if not name:
+            raise ValidationError("Enter a ratio template name.")
+        return name
+
+    def clean_salt_ratio(self):
+        value = self.cleaned_data.get("salt_ratio")
+        if value is not None and (value < Decimal("0") or value > Decimal("100")):
+            raise ValidationError("Salt percentage must be between 0% and 100%.")
+        return value
+
+    def clean_sugar_ratio(self):
+        value = self.cleaned_data.get("sugar_ratio")
+        if value is not None and (value < Decimal("0") or value > Decimal("100")):
+            raise ValidationError("Sugar percentage must be between 0% and 100%.")
+        return value
+
+    def clean_default_duration_days(self):
+        days = self.cleaned_data.get("default_duration_days")
+        if days is not None and (days < 0 or days > MAX_DURATION_DAYS):
+            raise ValidationError(
+                f"Default duration must be between 0 and {MAX_DURATION_DAYS} days."
+            )
+        return days
+
+    def clean(self):
+        cleaned_data = super().clean()
+        ferment_type = cleaned_data.get("ferment_type")
+        name = cleaned_data.get("name")
+        salt_ratio = cleaned_data.get("salt_ratio")
+        sugar_ratio = cleaned_data.get("sugar_ratio")
+
+        if (
+            salt_ratio is None
+            and sugar_ratio is None
+            and not self.errors.get("salt_ratio")
+            and not self.errors.get("sugar_ratio")
+        ):
+            raise ValidationError(
+                "Provide at least a salt ratio or a sugar ratio percentage for a template."
+            )
+
+        if ferment_type and name:
+            existing = RatioTemplate.objects.filter(
+                ferment_type=ferment_type,
+                name__iexact=name,
+            )
+            if self.instance and self.instance.pk:
+                existing = existing.exclude(pk=self.instance.pk)
+            if existing.exists():
+                self.add_error(
+                    "name",
+                    f"A ratio template named '{name}' already exists for {ferment_type.name}.",
+                )
+
+        return cleaned_data
+
+    def _post_clean(self):
+        if self.errors:
+            return
+        super()._post_clean()
 
 
 class JarBatchForm(forms.ModelForm):
@@ -176,10 +258,17 @@ class JarBatchForm(forms.ModelForm):
             "jar_id": forms.TextInput(attrs={"placeholder": "e.g. JAR-01"}),
             "batch_name": forms.TextInput(attrs={"placeholder": "e.g. Autumn Red Cabbage Kraut"}),
             "jar_capacity": forms.NumberInput(
-                attrs={"step": "1", "min": "1", "placeholder": "e.g. 1000"}
+                attrs={
+                    "step": "1",
+                    "min": "1",
+                    "max": "100000",
+                    "placeholder": "e.g. 1000",
+                }
             ),
             "start_date": forms.DateInput(attrs={"type": "date"}),
-            "target_duration_days": forms.NumberInput(attrs={"min": "0"}),
+            "target_duration_days": forms.NumberInput(
+                attrs={"min": "0", "max": str(MAX_DURATION_DAYS)}
+            ),
             "salt_ratio": forms.NumberInput(
                 attrs={"step": "0.01", "min": "0", "max": "100", "placeholder": "e.g. 2.20"}
             ),
@@ -240,17 +329,41 @@ class JarBatchForm(forms.ModelForm):
         capacity = self.cleaned_data.get("jar_capacity")
         if capacity is None or capacity <= 0:
             raise ValidationError("Jar capacity must be greater than zero.")
+        if capacity > MAX_JAR_CAPACITY_ML:
+            raise ValidationError(
+                f"Jar capacity cannot exceed {MAX_JAR_CAPACITY_ML:.0f} mL."
+            )
         return capacity
+
+    def clean_start_date(self):
+        start_date = self.cleaned_data.get("start_date")
+        if start_date and start_date > timezone.localdate():
+            raise ValidationError("Start date cannot be in the future.")
+        return start_date
+
+    def clean_completion_date(self):
+        completion_date = self.cleaned_data.get("completion_date")
+        if completion_date and completion_date > timezone.localdate():
+            raise ValidationError("Completion date cannot be in the future.")
+        return completion_date
+
+    def clean_target_duration_days(self):
+        days = self.cleaned_data.get("target_duration_days")
+        if days is not None and (days < 0 or days > MAX_DURATION_DAYS):
+            raise ValidationError(
+                f"Target duration must be between 0 and {MAX_DURATION_DAYS} days."
+            )
+        return days
 
     def clean_salt_ratio(self):
         value = self.cleaned_data.get("salt_ratio")
-        if value is not None and (value < 0 or value > 100):
+        if value is not None and (value < Decimal("0") or value > Decimal("100")):
             raise ValidationError("Salt percentage must be between 0% and 100%.")
         return value
 
     def clean_sugar_ratio(self):
         value = self.cleaned_data.get("sugar_ratio")
-        if value is not None and (value < 0 or value > 100):
+        if value is not None and (value < Decimal("0") or value > Decimal("100")):
             raise ValidationError("Sugar percentage must be between 0% and 100%.")
         return value
 
@@ -292,3 +405,8 @@ class JarBatchForm(forms.ModelForm):
             )
 
         return cleaned_data
+
+    def _post_clean(self):
+        if self.errors:
+            return
+        super()._post_clean()
