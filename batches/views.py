@@ -108,6 +108,10 @@ class RatioCalculatorView(LoginRequiredMixin, FormView):
             salt_ratio=data.get("salt_ratio"),
             sugar_ratio=data.get("sugar_ratio"),
         )
+        messages.success(
+            self.request,
+            f"Calculated working volume ({calculation['working_volume_ml']} mL) and ingredient ratios.",
+        )
         return self.render_to_response(
             self.get_context_data(
                 form=form,
@@ -118,6 +122,13 @@ class RatioCalculatorView(LoginRequiredMixin, FormView):
                 selected_capacity=data.get("jar_capacity"),
             )
         )
+
+    def form_invalid(self, form):
+        messages.error(
+            self.request,
+            "Could not calculate ratios. Please fix the highlighted input errors.",
+        )
+        return super().form_invalid(form)
 
 
 class FermenterBatchMixin(RoleRequiredMixin):
