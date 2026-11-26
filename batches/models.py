@@ -1,11 +1,17 @@
 from datetime import timedelta
+from decimal import Decimal
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 from .calculations import calculate_batch_ratios
+
+MAX_JAR_CAPACITY_ML = Decimal("100000.00")
+MAX_DURATION_DAYS = 3650
 
 
 class FermentType(models.Model):
@@ -28,6 +34,12 @@ class FermentType(models.Model):
     class Meta:
         db_table = "ferment_types"
         ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"),
+                name="unique_ci_ferment_type_name",
+            ),
+        ]
 
     def __str__(self) -> str:
         return self.name
@@ -47,6 +59,7 @@ class RatioTemplate(models.Model):
         decimal_places=2,
         null=True,
         blank=True,
+        validators=[MinValueValidator(Decimal("0.00")), MaxValueValidator(Decimal("100.00"))],
         help_text="Salt percentage by weight/volume (0–100%).",
     )
     sugar_ratio = models.DecimalField(
@@ -54,9 +67,13 @@ class RatioTemplate(models.Model):
         decimal_places=2,
         null=True,
         blank=True,
+        validators=[MinValueValidator(Decimal("0.00")), MaxValueValidator(Decimal("100.00"))],
         help_text="Sugar percentage by weight/volume (0–100%).",
     )
-    default_duration_days = models.PositiveIntegerField(default=14)
+    default_duration_days = models.PositiveIntegerField(
+        default=14,
+        validators=[MinValueValidator(0), MaxValueValidator(MAX_DURATION_DAYS)],
+    )
     is_active = models.BooleanField(default=True)
 
     class Meta:
@@ -66,6 +83,18 @@ class RatioTemplate(models.Model):
             models.UniqueConstraint(
                 fields=["ferment_type", "name"],
                 name="unique_template_per_ferment_type",
+            ),
+            models.UniqueConstraint(
+                "ferment_type",
+                Lower("name"),
+                name="unique_ci_template_per_ferment_type",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(salt_ratio__isnull=False)
+                    | models.Q(sugar_ratio__isnull=False)
+                ),
+                name="ratio_template_requires_ratio",
             ),
             models.CheckConstraint(
                 condition=(
@@ -80,6 +109,10 @@ class RatioTemplate(models.Model):
                     | (models.Q(sugar_ratio__gte=0) & models.Q(sugar_ratio__lte=100))
                 ),
                 name="ratio_template_sugar_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(default_duration_days__lte=MAX_DURATION_DAYS),
+                name="ratio_template_duration_max",
             ),
         ]
 
@@ -147,6 +180,10 @@ class JarBatch(models.Model):
     jar_capacity = models.DecimalField(
         max_digits=10,
         decimal_places=2,
+        validators=[
+            MinValueValidator(Decimal("0.01")),
+            MaxValueValidator(MAX_JAR_CAPACITY_ML),
+        ],
         help_text="Total jar volume in mL (must be greater than 0).",
     )
     vessel_material = models.CharField(
@@ -155,7 +192,10 @@ class JarBatch(models.Model):
         default="Glass Mason Jar",
     )
     start_date = models.DateField(default=timezone.localdate)
-    target_duration_days = models.PositiveIntegerField(default=14)
+    target_duration_days = models.PositiveIntegerField(
+        default=14,
+        validators=[MinValueValidator(0), MaxValueValidator(MAX_DURATION_DAYS)],
+    )
     status = models.CharField(
         max_length=30,
         choices=Status.choices,
@@ -166,6 +206,7 @@ class JarBatch(models.Model):
         decimal_places=2,
         null=True,
         blank=True,
+        validators=[MinValueValidator(Decimal("0.00")), MaxValueValidator(Decimal("100.00"))],
         help_text="Applied salt percentage (0–100%).",
     )
     sugar_ratio = models.DecimalField(
@@ -173,6 +214,7 @@ class JarBatch(models.Model):
         decimal_places=2,
         null=True,
         blank=True,
+        validators=[MinValueValidator(Decimal("0.00")), MaxValueValidator(Decimal("100.00"))],
         help_text="Applied sugar percentage (0–100%).",
     )
     ingredients_notes = models.TextField(
@@ -201,8 +243,16 @@ class JarBatch(models.Model):
                 name="jar_capacity_gt_zero",
             ),
             models.CheckConstraint(
+                condition=models.Q(jar_capacity__lte=MAX_JAR_CAPACITY_ML),
+                name="jar_capacity_max",
+            ),
+            models.CheckConstraint(
                 condition=models.Q(target_duration_days__gte=0),
                 name="target_duration_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(target_duration_days__lte=MAX_DURATION_DAYS),
+                name="target_duration_max",
             ),
             models.CheckConstraint(
                 condition=models.Q(status__in=["FERMENTING", "COLD STORAGE", "COMPLETED"]),
@@ -222,7 +272,105 @@ class JarBatch(models.Model):
                 ),
                 name="jar_batch_sugar_range",
             ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="COMPLETED", completion_date__isnull=False)
+                    | (~models.Q(status="COMPLETED") & models.Q(completion_date__isnull=True))
+                ),
+                name="jar_batch_completion_date_status_rule",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(completion_date__isnull=True)
+                    | models.Q(completion_date__gte=models.F("start_date"))
+                ),
+                name="jar_batch_completion_after_start",
+            ),
         ]
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        today = timezone.localdate()
+
+        jar_id = (self.jar_id or "").strip()
+        if not jar_id:
+            errors["jar_id"] = "Enter a unique jar identifier (e.g. JAR-01)."
+        elif self.user_id:
+            # BR-03: jar_id must be unique per owner (case-insensitive)
+            existing = JarBatch.objects.filter(
+                user_id=self.user_id,
+                jar_id__iexact=jar_id,
+            )
+            if self.pk:
+                existing = existing.exclude(pk=self.pk)
+            if existing.exists():
+                errors["jar_id"] = (
+                    f"You already have a batch using jar ID '{jar_id}'. Choose another label."
+                )
+
+        if self.jar_capacity is not None:
+            if self.jar_capacity <= 0:
+                errors["jar_capacity"] = "Jar capacity must be greater than zero."
+            elif self.jar_capacity > MAX_JAR_CAPACITY_ML:
+                errors["jar_capacity"] = (
+                    f"Jar capacity cannot exceed {MAX_JAR_CAPACITY_ML:.0f} mL."
+                )
+
+        if self.target_duration_days is not None and (
+            self.target_duration_days < 0 or self.target_duration_days > MAX_DURATION_DAYS
+        ):
+            errors["target_duration_days"] = (
+                f"Target duration must be between 0 and {MAX_DURATION_DAYS} days."
+            )
+
+        if self.salt_ratio is not None and (
+            self.salt_ratio < Decimal("0") or self.salt_ratio > Decimal("100")
+        ):
+            errors["salt_ratio"] = "Salt percentage must be between 0% and 100%."
+
+        if self.sugar_ratio is not None and (
+            self.sugar_ratio < Decimal("0") or self.sugar_ratio > Decimal("100")
+        ):
+            errors["sugar_ratio"] = "Sugar percentage must be between 0% and 100%."
+
+        # BR-05: Ratio template must belong to the selected ferment type
+        if (
+            self.ratio_template_id
+            and self.ferment_type_id
+            and self.ratio_template.ferment_type_id != self.ferment_type_id
+        ):
+            errors["ratio_template"] = (
+                f"'{self.ratio_template.name}' belongs to "
+                f"{self.ratio_template.ferment_type.name}, not {self.ferment_type.name}."
+            )
+
+        if self.start_date and self.start_date > today:
+            errors["start_date"] = "Start date cannot be in the future."
+
+        if self.completion_date and self.completion_date > today:
+            errors["completion_date"] = "Completion date cannot be in the future."
+
+        # BR-09: Completion date required only when COMPLETED and must be >= start_date
+        if self.status == self.Status.COMPLETED and not self.completion_date:
+            errors["completion_date"] = (
+                "Completion / bottling date is required when marking a batch Completed."
+            )
+        elif self.status != self.Status.COMPLETED and self.completion_date:
+            errors["completion_date"] = (
+                "Clear the completion date unless the batch status is Completed."
+            )
+        elif (
+            self.completion_date
+            and self.start_date
+            and self.completion_date < self.start_date
+        ):
+            errors["completion_date"] = (
+                "Completion date cannot be earlier than the start date."
+            )
+
+        if errors:
+            raise ValidationError(errors)
 
     @property
     def display_title(self) -> str:
