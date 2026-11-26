@@ -2,6 +2,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.core.management.base import BaseCommand
+from django.db import transaction
 from django.utils import timezone
 
 from accounts.models import CustomUser
@@ -11,6 +12,7 @@ from batches.models import FermentType, JarBatch, RatioTemplate
 class Command(BaseCommand):
     help = "Seed FermentLog demo accounts (admin and fermenter) and sample jar batches."
 
+    @transaction.atomic
     def handle(self, *args, **options):
         admin_user, _ = CustomUser.objects.update_or_create(
             username="benchadmin",

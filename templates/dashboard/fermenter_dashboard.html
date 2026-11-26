@@ -95,7 +95,7 @@
                 <div class="col-sm-6 col-lg-3">
                     <div class="culture-tile p-3 h-100">
                         <div class="fw-semibold mb-1">{{ culture.name }}</div>
-                        {% with tpl=culture.ratio_templates.first %}
+                        {% with tpl=culture.ratio_templates.all.0 %}
                             <div class="small text-secondary">{% if tpl %}{{ tpl.ratio_summary }}{% else %}Custom ratios{% endif %}</div>
                         {% endwith %}
                         <div class="small text-secondary mt-2">{{ culture.default_cadence|default:"Standard fermentation" }}</div>
