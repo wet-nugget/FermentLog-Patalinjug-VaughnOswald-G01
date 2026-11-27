@@ -1,6 +1,7 @@
 # Environment & secrets
 .env
 .env.*
+.ev
 !.env.example
 
 # Virtual environments
@@ -30,3 +31,4 @@ Thumbs.db
 DESIGN_GUIDE.md
 APP_CONTEXT.md
 ROADMAP.md
+PROGRESS.md

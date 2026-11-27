@@ -29,7 +29,7 @@
                         {{ field.label_tag }}
                         {{ field }}
                         {% if field.errors %}<div class="errorlist">{{ field.errors }}</div>{% endif %}
-                        {% if field.help_text %}<div class="helptext mt-1">{{ field.help_text|safe }}</div>{% endif %}
+                        {% if field.help_text %}<div class="helptext mt-1">{{ field.help_text }}</div>{% endif %}
                     </div>
                 {% endfor %}
                 <button type="submit" class="btn btn-lime w-100 mt-2">Create account <span aria-hidden="true">↗</span></button>
