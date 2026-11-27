@@ -5,7 +5,16 @@ Django settings for fermentlog project.
 import os
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("true", "1", "yes")
 
 
 def _load_env_file(env_path: Path) -> None:
@@ -33,11 +42,22 @@ def _load_env_file(env_path: Path) -> None:
 
 _load_env_file(BASE_DIR / ".env")
 
-SECRET_KEY = os.environ.get(
-    "SECRET_KEY", "django-insecure-fermentlog-dev-key-change-before-production"
-)
+DEBUG = _env_bool("DEBUG", False)
 
-DEBUG = os.environ.get("DEBUG", "True").lower() in ("true", "1", "yes")
+_raw_secret_key = os.environ.get("SECRET_KEY", "").strip()
+if not _raw_secret_key:
+    if DEBUG:
+        SECRET_KEY = "django-insecure-fermentlog-dev-key-change-before-production"
+    else:
+        raise ImproperlyConfigured(
+            "SECRET_KEY environment variable must be set when DEBUG is False."
+        )
+else:
+    if not DEBUG and _raw_secret_key.startswith("django-insecure-"):
+        raise ImproperlyConfigured(
+            "SECRET_KEY must not start with 'django-insecure-' when DEBUG is False."
+        )
+    SECRET_KEY = _raw_secret_key
 
 ALLOWED_HOSTS = [
     host.strip()
@@ -90,9 +110,12 @@ DB_ENGINE = os.environ.get("DB_ENGINE", "django.db.backends.postgresql")
 
 if DB_ENGINE == "django.db.backends.sqlite3":
     _sqlite_name = os.environ.get("DB_NAME", "db.sqlite3")
-    _sqlite_path = Path(_sqlite_name)
-    if not _sqlite_path.is_absolute():
-        _sqlite_path = BASE_DIR / _sqlite_path
+    if _sqlite_name == ":memory:":
+        _sqlite_path = ":memory:"
+    else:
+        _sqlite_path = Path(_sqlite_name)
+        if not _sqlite_path.is_absolute():
+            _sqlite_path = BASE_DIR / _sqlite_path
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
@@ -146,6 +169,11 @@ AUTH_USER_MODEL = "accounts.CustomUser"
 LOGIN_URL = "login"
 LOGIN_REDIRECT_URL = "dashboard"
 LOGOUT_REDIRECT_URL = "login"
+
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SECURE = _env_bool("SESSION_COOKIE_SECURE", not DEBUG)
+CSRF_COOKIE_SECURE = _env_bool("CSRF_COOKIE_SECURE", not DEBUG)
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
 SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY", "")
