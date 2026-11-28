@@ -1,6 +1,8 @@
 from io import BytesIO
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -102,6 +104,28 @@ class RegistrationTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("contact_number", response.context["form"].errors)
 
+    def test_signup_template_has_no_safe_filter_clean_help_text_and_escapes_xss(self):
+        signup_tpl = Path(settings.BASE_DIR) / "templates" / "registration" / "signup.html"
+        self.assertNotIn("|safe", signup_tpl.read_text(encoding="utf-8"))
+
+        get_resp = self.client.get(reverse("signup"))
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertContains(get_resp, "at least 8 characters")
+
+        xss_payload = "<script>alert('signup')</script>"
+        post_resp = self.client.post(
+            reverse("signup"),
+            {
+                **self.valid_payload,
+                "first_name": xss_payload,
+                "preferred_ferment": xss_payload,
+                "email": "invalid-email-to-rerender",
+            },
+        )
+        self.assertEqual(post_resp.status_code, 200)
+        self.assertNotContains(post_resp, xss_payload)
+        self.assertContains(post_resp, "&lt;script&gt;alert(&#x27;signup&#x27;)&lt;/script&gt;")
+
 
 class AuthenticationTests(TestCase):
     def setUp(self):
@@ -155,6 +179,16 @@ class AuthenticationTests(TestCase):
             reverse("fermenter_dashboard"),
             fetch_redirect_response=False,
         )
+
+    def test_logout_requires_post_and_get_keeps_session_active(self):
+        self.client.force_login(self.fermenter)
+        get_logout = self.client.get(reverse("logout"))
+        self.assertEqual(get_logout.status_code, 405)
+        self.assertIn("_auth_user_id", self.client.session)
+
+        post_logout = self.client.post(reverse("logout"))
+        self.assertRedirects(post_logout, reverse("login"), fetch_redirect_response=False)
+        self.assertNotIn("_auth_user_id", self.client.session)
 
 
 class ProfileTests(TestCase):
@@ -244,3 +278,24 @@ class ProfileTests(TestCase):
 
         other_response = self.client.get(reverse("profile_detail", kwargs={"pk": self.other_user.pk}))
         self.assertEqual(other_response.status_code, 403)
+
+    def test_profile_escapes_xss_in_bio_and_preferred_ferment(self):
+        self.client.force_login(self.user)
+        xss_payload = "<script>alert('bio')</script>"
+        response = self.client.post(
+            reverse("profile"),
+            {
+                "first_name": "Jar",
+                "last_name": "Owner",
+                "email": "owner@fermentlog.test",
+                "contact_number": "",
+                "preferred_ferment": xss_payload,
+                "bio": f"Notes {xss_payload}",
+            },
+        )
+        self.assertRedirects(response, reverse("profile"))
+
+        profile_page = self.client.get(reverse("profile"))
+        self.assertEqual(profile_page.status_code, 200)
+        self.assertNotContains(profile_page, xss_payload)
+        self.assertContains(profile_page, "&lt;script&gt;alert(&#x27;bio&#x27;)&lt;/script&gt;")
