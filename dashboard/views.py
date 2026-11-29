@@ -1,5 +1,6 @@
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
+from django.db.models import Count, Prefetch, Q
 from django.views.generic import RedirectView, TemplateView
 
 from accounts.models import CustomUser
@@ -59,18 +60,18 @@ class FermenterDashboardView(RoleRequiredMixin, TemplateView):
             status__in=[JarBatch.Status.FERMENTING, JarBatch.Status.COLD_STORAGE]
         )
 
+        batch_counts = user_batches.aggregate(
+            active_batch_count=Count("id", filter=Q(status=JarBatch.Status.FERMENTING)),
+            cold_storage_count=Count("id", filter=Q(status=JarBatch.Status.COLD_STORAGE)),
+            completed_batch_count=Count("id", filter=Q(status=JarBatch.Status.COMPLETED)),
+        )
         context["active_batches"] = active_batches[:6]
-        context["active_batch_count"] = user_batches.filter(
-            status=JarBatch.Status.FERMENTING
-        ).count()
-        context["cold_storage_count"] = user_batches.filter(
-            status=JarBatch.Status.COLD_STORAGE
-        ).count()
-        context["completed_batch_count"] = user_batches.filter(
-            status=JarBatch.Status.COMPLETED
-        ).count()
+        context.update(batch_counts)
         context["standard_cultures"] = FermentType.objects.prefetch_related(
-            "ratio_templates"
+            Prefetch(
+                "ratio_templates",
+                queryset=RatioTemplate.objects.filter(is_active=True),
+            )
         ).filter(is_active=True)
         context["profile_fields_completed"] = completed_count
         context["profile_fields_total"] = len(tracked_fields)
@@ -91,35 +92,42 @@ class AdminDashboardView(RoleRequiredMixin, TemplateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context["total_users"] = CustomUser.objects.count()
-        context["fermenter_count"] = CustomUser.objects.filter(
-            role=CustomUser.Role.FERMENTER
-        ).count()
-        context["admin_count"] = CustomUser.objects.filter(
-            role=CustomUser.Role.ADMIN
-        ).count()
-        context["ferment_type_count"] = FermentType.objects.filter(is_active=True).count()
-        context["ratio_template_count"] = RatioTemplate.objects.filter(
-            is_active=True
-        ).count()
-        context["total_batch_count"] = JarBatch.objects.count()
+        user_counts = CustomUser.objects.aggregate(
+            total_users=Count("id"),
+            fermenter_count=Count("id", filter=Q(role=CustomUser.Role.FERMENTER)),
+            admin_count=Count("id", filter=Q(role=CustomUser.Role.ADMIN)),
+        )
+        ferment_type_counts = FermentType.objects.aggregate(
+            total=Count("id"),
+            active=Count("id", filter=Q(is_active=True)),
+        )
+        ratio_template_counts = RatioTemplate.objects.aggregate(
+            total=Count("id"),
+            active=Count("id", filter=Q(is_active=True)),
+        )
+        total_batch_count = JarBatch.objects.count()
+
+        context.update(user_counts)
+        context["ferment_type_count"] = ferment_type_counts["active"]
+        context["ratio_template_count"] = ratio_template_counts["active"]
+        context["total_batch_count"] = total_batch_count
         context["recent_users"] = CustomUser.objects.order_by("-date_joined")[:20]
         context["reference_categories"] = [
             {
                 "label": "Standard Ferment Categories",
-                "count": FermentType.objects.count(),
+                "count": ferment_type_counts["total"],
                 "scope": "Kombucha, Sauerkraut, Kimchi, Hot Sauce, and custom baselines",
                 "status": "Active",
             },
             {
                 "label": "Brine & Sugar Ratio Templates",
-                "count": RatioTemplate.objects.count(),
+                "count": ratio_template_counts["total"],
                 "scope": "Salt % and sugar % presets used by the Batch & Jar Logger",
                 "status": "Active",
             },
             {
                 "label": "Logged Jar Batches",
-                "count": JarBatch.objects.count(),
+                "count": total_batch_count,
                 "scope": "Owner-scoped fermentation vessels tracked across all members",
                 "status": "Active",
             },

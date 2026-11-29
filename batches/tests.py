@@ -1,8 +1,12 @@
 from datetime import date, timedelta
 from decimal import Decimal
 
+from django.contrib.messages import get_messages
+from django.core.exceptions import ValidationError
 from django.core.management import call_command
-from django.test import TestCase
+from django.db.models import ProtectedError
+from django.template.loader import render_to_string
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -354,3 +358,779 @@ class JarBatchCrudAndOwnershipTests(TestCase):
         self.assertEqual(admin_user.role, CustomUser.Role.ADMIN)
         self.assertEqual(fermenter_user.role, CustomUser.Role.FERMENTER)
         self.assertEqual(JarBatch.objects.filter(user=fermenter_user).count(), 3)
+
+
+class BatchRouteAuthenticationTests(TestCase):
+    """Verify every route in batches requires authentication and redirects to login."""
+
+    def setUp(self):
+        self.fermenter = CustomUser.objects.create_user(
+            username="auth_fermenter",
+            email="auth_fermenter@fermentlog.test",
+            password="BrineBatch!2026",
+            first_name="Auth",
+            last_name="Fermenter",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.sauerkraut = FermentType.objects.get(name="Sauerkraut")
+        self.kraut_tpl = RatioTemplate.objects.get(name="Classic 2.2% Kraut Brine")
+        self.batch = JarBatch.objects.create(
+            user=self.fermenter,
+            ferment_type=self.sauerkraut,
+            ratio_template=self.kraut_tpl,
+            jar_id="AUTH-01",
+            batch_name="Auth Guard Kraut",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=timezone.localdate() - timedelta(days=2),
+            target_duration_days=14,
+            status=JarBatch.Status.FERMENTING,
+            salt_ratio=Decimal("2.20"),
+        )
+
+    def test_anonymous_users_redirected_to_login_on_all_batches_routes(self):
+        login_url = reverse("login")
+        routes = [
+            reverse("batch_list"),
+            reverse("batch_create"),
+            reverse("batch_detail", kwargs={"pk": self.batch.pk}),
+            reverse("batch_edit", kwargs={"pk": self.batch.pk}),
+            reverse("batch_delete", kwargs={"pk": self.batch.pk}),
+            reverse("batch_archive_toggle", kwargs={"pk": self.batch.pk}),
+            reverse("ratio_calculator"),
+            reverse("reference_library"),
+            reverse("ferment_type_create"),
+            reverse("ferment_type_edit", kwargs={"pk": self.sauerkraut.pk}),
+            reverse("ratio_template_create"),
+            reverse("ratio_template_edit", kwargs={"pk": self.kraut_tpl.pk}),
+        ]
+
+        for url in routes:
+            with self.subTest(method="GET", url=url):
+                response = self.client.get(url)
+                self.assertRedirects(
+                    response,
+                    f"{login_url}?next={url}",
+                    fetch_redirect_response=False,
+                )
+
+        # Mutating POST requests by anonymous users must also redirect and leave DB untouched
+        post_routes = [
+            reverse("batch_create"),
+            reverse("batch_edit", kwargs={"pk": self.batch.pk}),
+            reverse("batch_delete", kwargs={"pk": self.batch.pk}),
+            reverse("batch_archive_toggle", kwargs={"pk": self.batch.pk}),
+            reverse("ferment_type_create"),
+            reverse("ratio_template_create"),
+        ]
+        for url in post_routes:
+            with self.subTest(method="POST", url=url):
+                response = self.client.post(url, {})
+                self.assertRedirects(
+                    response,
+                    f"{login_url}?next={url}",
+                    fetch_redirect_response=False,
+                )
+
+        self.batch.refresh_from_db()
+        self.assertFalse(self.batch.is_archived)
+        self.assertTrue(JarBatch.objects.filter(pk=self.batch.pk).exists())
+
+
+class CoreFeatureValidationTests(TestCase):
+    """Server-side validation tests across calculator, reference library, and batch forms."""
+
+    def setUp(self):
+        self.fermenter = CustomUser.objects.create_user(
+            username="val_fermenter",
+            email="val_fermenter@fermentlog.test",
+            password="BrineBatch!2026",
+            first_name="Val",
+            last_name="Fermenter",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.admin = CustomUser.objects.create_user(
+            username="val_admin",
+            email="val_admin@fermentlog.test",
+            password="BrineAdmin!2026",
+            first_name="Val",
+            last_name="Admin",
+            role=CustomUser.Role.ADMIN,
+        )
+        self.sauerkraut = FermentType.objects.get(name="Sauerkraut")
+        self.kraut_tpl = RatioTemplate.objects.get(name="Classic 2.2% Kraut Brine")
+
+    def test_ratio_calculator_valid_and_invalid_inputs_flash_messages(self):
+        self.client.force_login(self.fermenter)
+
+        # Valid submission flashes a success message
+        ok_resp = self.client.post(
+            reverse("ratio_calculator"),
+            {
+                "jar_capacity": "1000.00",
+                "headspace_percent": "15.00",
+                "produce_weight_g": "300.00",
+                "salt_ratio": "2.50",
+                "sugar_ratio": "",
+            },
+        )
+        self.assertEqual(ok_resp.status_code, 200)
+        ok_msgs = [m.message for m in get_messages(ok_resp.wsgi_request)]
+        self.assertTrue(any("Calculated working volume" in msg for msg in ok_msgs))
+
+        # Invalid/negative values flash an error message and report field errors
+        bad_resp = self.client.post(
+            reverse("ratio_calculator"),
+            {
+                "jar_capacity": "-500.00",
+                "headspace_percent": "75.00",
+                "produce_weight_g": "-10.00",
+                "salt_ratio": "150.00",
+                "sugar_ratio": "-5.00",
+            },
+        )
+        self.assertEqual(bad_resp.status_code, 200)
+        form = bad_resp.context["form"]
+        for field in (
+            "jar_capacity",
+            "headspace_percent",
+            "produce_weight_g",
+            "salt_ratio",
+            "sugar_ratio",
+        ):
+            self.assertIn(field, form.errors)
+        bad_msgs = [m.message for m in get_messages(bad_resp.wsgi_request)]
+        self.assertTrue(any("Could not calculate ratios" in msg for msg in bad_msgs))
+
+    def test_admin_can_edit_ferment_type_and_ratio_template(self):
+        self.client.force_login(self.admin)
+
+        ft_resp = self.client.post(
+            reverse("ferment_type_edit", kwargs={"pk": self.sauerkraut.pk}),
+            {
+                "name": "sauerkraut",  # Same record case-variant should be permitted
+                "description": "Lacto-fermented shredded cabbage baseline.",
+                "default_cadence": "Daily burp · 14–28d",
+                "recommended_vessel": "Ceramic Crock",
+                "is_active": True,
+            },
+        )
+        self.assertRedirects(ft_resp, reverse("reference_library"))
+        self.sauerkraut.refresh_from_db()
+        self.assertEqual(self.sauerkraut.recommended_vessel, "Ceramic Crock")
+
+        tpl_resp = self.client.post(
+            reverse("ratio_template_edit", kwargs={"pk": self.kraut_tpl.pk}),
+            {
+                "ferment_type": self.sauerkraut.pk,
+                "name": "Classic 2.2% Kraut Brine",
+                "salt_ratio": "2.35",
+                "sugar_ratio": "",
+                "default_duration_days": 24,
+                "is_active": True,
+            },
+        )
+        self.assertRedirects(tpl_resp, reverse("reference_library"))
+        self.kraut_tpl.refresh_from_db()
+        self.assertEqual(self.kraut_tpl.salt_ratio, Decimal("2.35"))
+        self.assertEqual(self.kraut_tpl.default_duration_days, 24)
+
+    def test_ferment_type_form_rejects_ci_duplicate_and_whitespace_name(self):
+        self.client.force_login(self.admin)
+        initial_count = FermentType.objects.count()
+
+        # Case-insensitive duplicate name
+        dup_resp = self.client.post(
+            reverse("ferment_type_create"),
+            {
+                "name": "  sAuErKrAuT  ",
+                "description": "Duplicate variant",
+                "default_cadence": "Daily burp",
+                "recommended_vessel": "Glass Mason Jar",
+                "is_active": True,
+            },
+        )
+        self.assertEqual(dup_resp.status_code, 200)
+        self.assertIn("name", dup_resp.context["form"].errors)
+
+        # Whitespace-only name
+        blank_resp = self.client.post(
+            reverse("ferment_type_create"),
+            {
+                "name": "     ",
+                "description": "Empty name",
+                "is_active": True,
+            },
+        )
+        self.assertEqual(blank_resp.status_code, 200)
+        self.assertIn("name", blank_resp.context["form"].errors)
+        self.assertEqual(FermentType.objects.count(), initial_count)
+
+    def test_ratio_template_form_server_side_validation(self):
+        self.client.force_login(self.admin)
+        initial_count = RatioTemplate.objects.count()
+
+        # Out-of-range salt/sugar & negative duration (must return 200 form error, not 500)
+        low_resp = self.client.post(
+            reverse("ratio_template_create"),
+            {
+                "ferment_type": self.sauerkraut.pk,
+                "name": "Invalid Low Bounds",
+                "salt_ratio": "-1.00",
+                "sugar_ratio": "-0.50",
+                "default_duration_days": -3,
+                "is_active": True,
+            },
+        )
+        self.assertEqual(low_resp.status_code, 200)
+        low_errors = low_resp.context["form"].errors
+        self.assertIn("salt_ratio", low_errors)
+        self.assertIn("sugar_ratio", low_errors)
+        self.assertIn("default_duration_days", low_errors)
+
+        # Over-maximum salt/sugar & huge duration (> 3650)
+        high_resp = self.client.post(
+            reverse("ratio_template_create"),
+            {
+                "ferment_type": self.sauerkraut.pk,
+                "name": "Invalid High Bounds",
+                "salt_ratio": "105.00",
+                "sugar_ratio": "120.00",
+                "default_duration_days": 5000,
+                "is_active": True,
+            },
+        )
+        self.assertEqual(high_resp.status_code, 200)
+        high_errors = high_resp.context["form"].errors
+        self.assertIn("salt_ratio", high_errors)
+        self.assertIn("sugar_ratio", high_errors)
+        self.assertIn("default_duration_days", high_errors)
+
+        # Both salt_ratio and sugar_ratio blank
+        both_blank_resp = self.client.post(
+            reverse("ratio_template_create"),
+            {
+                "ferment_type": self.sauerkraut.pk,
+                "name": "Empty Ratios Template",
+                "salt_ratio": "",
+                "sugar_ratio": "",
+                "default_duration_days": 14,
+                "is_active": True,
+            },
+        )
+        self.assertEqual(both_blank_resp.status_code, 200)
+        self.assertTrue(both_blank_resp.context["form"].non_field_errors())
+
+        # Case-insensitive duplicate (ferment_type, name)
+        ci_dup_resp = self.client.post(
+            reverse("ratio_template_create"),
+            {
+                "ferment_type": self.sauerkraut.pk,
+                "name": "classic 2.2% kraut brine",
+                "salt_ratio": "2.20",
+                "sugar_ratio": "",
+                "default_duration_days": 14,
+                "is_active": True,
+            },
+        )
+        self.assertEqual(ci_dup_resp.status_code, 200)
+        self.assertIn("name", ci_dup_resp.context["form"].errors)
+        self.assertEqual(RatioTemplate.objects.count(), initial_count)
+
+    def test_jar_batch_form_rejects_future_and_inconsistent_dates(self):
+        self.client.force_login(self.fermenter)
+        today = timezone.localdate()
+        base = {
+            "batch_name": "Date Guard Batch",
+            "ferment_type": self.sauerkraut.pk,
+            "jar_capacity": "1000.00",
+            "vessel_material": "Glass Mason Jar",
+            "target_duration_days": 14,
+            "salt_ratio": "2.20",
+            "sugar_ratio": "",
+            "ingredients_notes": "Cabbage and sea salt.",
+        }
+
+        # Future start_date
+        r1 = self.client.post(
+            reverse("batch_create"),
+            {
+                **base,
+                "jar_id": "DATE-01",
+                "start_date": (today + timedelta(days=2)).isoformat(),
+                "status": JarBatch.Status.FERMENTING,
+                "completion_date": "",
+            },
+        )
+        self.assertEqual(r1.status_code, 200)
+        self.assertIn("start_date", r1.context["form"].errors)
+
+        # Future completion_date on COMPLETED
+        r2 = self.client.post(
+            reverse("batch_create"),
+            {
+                **base,
+                "jar_id": "DATE-02",
+                "start_date": (today - timedelta(days=5)).isoformat(),
+                "status": JarBatch.Status.COMPLETED,
+                "completion_date": (today + timedelta(days=1)).isoformat(),
+            },
+        )
+        self.assertEqual(r2.status_code, 200)
+        self.assertIn("completion_date", r2.context["form"].errors)
+
+        # completion_date earlier than start_date
+        r3 = self.client.post(
+            reverse("batch_create"),
+            {
+                **base,
+                "jar_id": "DATE-03",
+                "start_date": (today - timedelta(days=3)).isoformat(),
+                "status": JarBatch.Status.COMPLETED,
+                "completion_date": (today - timedelta(days=6)).isoformat(),
+            },
+        )
+        self.assertEqual(r3.status_code, 200)
+        self.assertIn("completion_date", r3.context["form"].errors)
+
+        # completion_date provided while status is FERMENTING
+        r4 = self.client.post(
+            reverse("batch_create"),
+            {
+                **base,
+                "jar_id": "DATE-04",
+                "start_date": (today - timedelta(days=5)).isoformat(),
+                "status": JarBatch.Status.FERMENTING,
+                "completion_date": (today - timedelta(days=1)).isoformat(),
+            },
+        )
+        self.assertEqual(r4.status_code, 200)
+        self.assertIn("completion_date", r4.context["form"].errors)
+
+        # Missing completion_date when status is COMPLETED
+        r5 = self.client.post(
+            reverse("batch_create"),
+            {
+                **base,
+                "jar_id": "DATE-05",
+                "start_date": (today - timedelta(days=5)).isoformat(),
+                "status": JarBatch.Status.COMPLETED,
+                "completion_date": "",
+            },
+        )
+        self.assertEqual(r5.status_code, 200)
+        self.assertIn("completion_date", r5.context["form"].errors)
+        self.assertEqual(JarBatch.objects.filter(user=self.fermenter).count(), 0)
+
+    def test_jar_batch_form_rejects_out_of_range_numeric_inputs(self):
+        self.client.force_login(self.fermenter)
+        today = timezone.localdate()
+
+        # Below minimum bounds
+        low_resp = self.client.post(
+            reverse("batch_create"),
+            {
+                "jar_id": "NUM-LOW",
+                "batch_name": "Low Bounds",
+                "ferment_type": self.sauerkraut.pk,
+                "jar_capacity": "-50.00",
+                "vessel_material": "Glass Mason Jar",
+                "start_date": today.isoformat(),
+                "target_duration_days": -2,
+                "salt_ratio": "-1.00",
+                "sugar_ratio": "-2.00",
+                "status": JarBatch.Status.FERMENTING,
+                "completion_date": "",
+            },
+        )
+        self.assertEqual(low_resp.status_code, 200)
+        low_errors = low_resp.context["form"].errors
+        for field in ("jar_capacity", "target_duration_days", "salt_ratio", "sugar_ratio"):
+            self.assertIn(field, low_errors)
+
+        # Above maximum bounds
+        high_resp = self.client.post(
+            reverse("batch_create"),
+            {
+                "jar_id": "NUM-HIGH",
+                "batch_name": "High Bounds",
+                "ferment_type": self.sauerkraut.pk,
+                "jar_capacity": "100001.00",
+                "vessel_material": "Glass Mason Jar",
+                "start_date": today.isoformat(),
+                "target_duration_days": 4000,
+                "salt_ratio": "101.00",
+                "sugar_ratio": "150.00",
+                "status": JarBatch.Status.FERMENTING,
+                "completion_date": "",
+            },
+        )
+        self.assertEqual(high_resp.status_code, 200)
+        high_errors = high_resp.context["form"].errors
+        for field in ("jar_capacity", "target_duration_days", "salt_ratio", "sugar_ratio"):
+            self.assertIn(field, high_errors)
+
+        self.assertEqual(JarBatch.objects.filter(user=self.fermenter).count(), 0)
+
+
+class CoreFeatureSecurityAndAccessTests(TestCase):
+    """IDOR protection, role enforcement, and HTTP method restrictions."""
+
+    def setUp(self):
+        self.owner = CustomUser.objects.create_user(
+            username="sec_owner",
+            email="sec_owner@fermentlog.test",
+            password="BrineBatch!2026",
+            first_name="Owner",
+            last_name="One",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.other = CustomUser.objects.create_user(
+            username="sec_other",
+            email="sec_other@fermentlog.test",
+            password="BrineBatch!2026",
+            first_name="Other",
+            last_name="Two",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.admin = CustomUser.objects.create_user(
+            username="sec_admin",
+            email="sec_admin@fermentlog.test",
+            password="BrineAdmin!2026",
+            first_name="Admin",
+            last_name="Three",
+            role=CustomUser.Role.ADMIN,
+        )
+        self.sauerkraut = FermentType.objects.get(name="Sauerkraut")
+        self.kraut_tpl = RatioTemplate.objects.get(name="Classic 2.2% Kraut Brine")
+        self.batch = JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=self.sauerkraut,
+            ratio_template=self.kraut_tpl,
+            jar_id="SEC-01",
+            batch_name="Private Kraut Batch",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=timezone.localdate() - timedelta(days=4),
+            target_duration_days=14,
+            status=JarBatch.Status.FERMENTING,
+            salt_ratio=Decimal("2.20"),
+            ingredients_notes="Original notes.",
+        )
+
+    def test_idor_blocked_on_get_and_post_for_all_batch_routes(self):
+        self.client.force_login(self.other)
+
+        # GET checks
+        self.assertEqual(
+            self.client.get(reverse("batch_detail", kwargs={"pk": self.batch.pk})).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(reverse("batch_edit", kwargs={"pk": self.batch.pk})).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(reverse("batch_delete", kwargs={"pk": self.batch.pk})).status_code,
+            403,
+        )
+
+        # POST edit attempt must return 403 and leave batch untouched
+        edit_post = self.client.post(
+            reverse("batch_edit", kwargs={"pk": self.batch.pk}),
+            {
+                "jar_id": "HIJACK-99",
+                "batch_name": "Tampered Name",
+                "ferment_type": self.sauerkraut.pk,
+                "jar_capacity": "500.00",
+                "vessel_material": "Glass Mason Jar",
+                "start_date": self.batch.start_date.isoformat(),
+                "target_duration_days": 7,
+                "salt_ratio": "5.00",
+                "status": JarBatch.Status.FERMENTING,
+                "completion_date": "",
+                "ingredients_notes": "Hijacked!",
+            },
+        )
+        self.assertEqual(edit_post.status_code, 403)
+
+        # POST archive toggle attempt must return 403
+        arch_post = self.client.post(
+            reverse("batch_archive_toggle", kwargs={"pk": self.batch.pk})
+        )
+        self.assertEqual(arch_post.status_code, 403)
+
+        # POST delete attempt must return 403
+        del_post = self.client.post(
+            reverse("batch_delete", kwargs={"pk": self.batch.pk})
+        )
+        self.assertEqual(del_post.status_code, 403)
+
+        # Verify record is completely untouched
+        self.batch.refresh_from_db()
+        self.assertEqual(self.batch.jar_id, "SEC-01")
+        self.assertEqual(self.batch.batch_name, "Private Kraut Batch")
+        self.assertEqual(self.batch.salt_ratio, Decimal("2.20"))
+        self.assertFalse(self.batch.is_archived)
+
+    def test_admin_blocked_on_ratio_calculator_and_fermenter_batch_views(self):
+        self.client.force_login(self.admin)
+
+        self.assertEqual(self.client.get(reverse("ratio_calculator")).status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                reverse("ratio_calculator"),
+                {"jar_capacity": "1000.00", "headspace_percent": "15.00", "salt_ratio": "2.20"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(self.client.get(reverse("batch_list")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("batch_create")).status_code, 403)
+        self.assertEqual(self.client.post(reverse("batch_create"), {}).status_code, 403)
+        self.assertEqual(
+            self.client.get(reverse("batch_detail", kwargs={"pk": self.batch.pk})).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(reverse("batch_edit", kwargs={"pk": self.batch.pk})).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(reverse("batch_edit", kwargs={"pk": self.batch.pk}), {}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(reverse("batch_delete", kwargs={"pk": self.batch.pk})).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(reverse("batch_delete", kwargs={"pk": self.batch.pk})).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse("batch_archive_toggle", kwargs={"pk": self.batch.pk})
+            ).status_code,
+            403,
+        )
+        self.assertTrue(JarBatch.objects.filter(pk=self.batch.pk).exists())
+
+    def test_fermenter_blocked_on_all_reference_library_management_views(self):
+        self.client.force_login(self.owner)
+        admin_routes = [
+            reverse("reference_library"),
+            reverse("ferment_type_create"),
+            reverse("ferment_type_edit", kwargs={"pk": self.sauerkraut.pk}),
+            reverse("ratio_template_create"),
+            reverse("ratio_template_edit", kwargs={"pk": self.kraut_tpl.pk}),
+        ]
+        for url in admin_routes:
+            with self.subTest(method="GET", url=url):
+                self.assertEqual(self.client.get(url).status_code, 403)
+
+        for url in admin_routes[1:]:
+            with self.subTest(method="POST", url=url):
+                self.assertEqual(
+                    self.client.post(url, {"name": "Unauthorized Mutation"}).status_code,
+                    403,
+                )
+
+        self.sauerkraut.refresh_from_db()
+        self.kraut_tpl.refresh_from_db()
+        self.assertEqual(self.sauerkraut.name, "Sauerkraut")
+        self.assertEqual(self.kraut_tpl.name, "Classic 2.2% Kraut Brine")
+
+    def test_post_only_enforcement_for_archive_and_delete(self):
+        self.client.force_login(self.owner)
+
+        # GET to batch_archive_toggle must return 405 Method Not Allowed
+        arch_get = self.client.get(
+            reverse("batch_archive_toggle", kwargs={"pk": self.batch.pk})
+        )
+        self.assertEqual(arch_get.status_code, 405)
+        self.batch.refresh_from_db()
+        self.assertFalse(self.batch.is_archived)
+
+        # GET to batch_delete renders confirmation page and does NOT delete
+        del_get = self.client.get(reverse("batch_delete", kwargs={"pk": self.batch.pk}))
+        self.assertEqual(del_get.status_code, 200)
+        self.assertTemplateUsed(del_get, "batches/batch_confirm_delete.html")
+        self.assertTrue(JarBatch.objects.filter(pk=self.batch.pk).exists())
+
+
+class ErrorHandlingAndIntegrityTests(TestCase):
+    """Custom 404/500 pages, FK on_delete rules, model full_clean(), and XSS auto-escaping."""
+
+    def setUp(self):
+        self.owner = CustomUser.objects.create_user(
+            username="int_owner",
+            email="int_owner@fermentlog.test",
+            password="BrineBatch!2026",
+            first_name="Integrity",
+            last_name="Tester",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.sauerkraut = FermentType.objects.get(name="Sauerkraut")
+        self.kimchi = FermentType.objects.get(name="Kimchi")
+        self.kraut_tpl = RatioTemplate.objects.get(name="Classic 2.2% Kraut Brine")
+
+    @override_settings(DEBUG=False, ALLOWED_HOSTS=["testserver"])
+    def test_custom_404_page_for_nonexistent_batch_and_unknown_url(self):
+        self.client.force_login(self.owner)
+
+        missing_batch = self.client.get("/batches/999999/")
+        self.assertEqual(missing_batch.status_code, 404)
+        self.assertTemplateUsed(missing_batch, "404.html")
+        self.assertContains(missing_batch, "404 · Page not found", status_code=404)
+        self.assertNotContains(missing_batch, "Traceback", status_code=404)
+
+        missing_edit = self.client.get("/batches/999999/edit/")
+        self.assertEqual(missing_edit.status_code, 404)
+        self.assertTemplateUsed(missing_edit, "404.html")
+
+        missing_archive = self.client.post("/batches/999999/archive/")
+        self.assertEqual(missing_archive.status_code, 404)
+        self.assertTemplateUsed(missing_archive, "404.html")
+
+        unknown_url = self.client.get("/does-not-exist/")
+        self.assertEqual(unknown_url.status_code, 404)
+        self.assertTemplateUsed(unknown_url, "404.html")
+        self.assertContains(unknown_url, "Empty shelf", status_code=404)
+        self.assertNotContains(unknown_url, "Traceback", status_code=404)
+
+    def test_custom_500_template_renders_cleanly_with_empty_context(self):
+        rendered = render_to_string("500.html", {})
+        self.assertIn("500 · Server error", rendered)
+        self.assertIn("Something stalled", rendered)
+        self.assertIn("FermentLog", rendered)
+
+    def test_on_delete_protect_prevents_deleting_ferment_type_with_batches(self):
+        custom_type = FermentType.objects.create(
+            name="Protected Tepache",
+            description="Pineapple rind ferment.",
+        )
+        batch = JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=custom_type,
+            jar_id="PROT-01",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=timezone.localdate() - timedelta(days=2),
+            target_duration_days=5,
+            status=JarBatch.Status.FERMENTING,
+            sugar_ratio=Decimal("8.00"),
+        )
+
+        with self.assertRaises(ProtectedError):
+            custom_type.delete()
+
+        self.assertTrue(FermentType.objects.filter(pk=custom_type.pk).exists())
+        self.assertTrue(JarBatch.objects.filter(pk=batch.pk).exists())
+
+    def test_on_delete_set_null_clears_batch_ratio_template_when_deleted(self):
+        disposable_tpl = RatioTemplate.objects.create(
+            ferment_type=self.sauerkraut,
+            name="Temporary 2.8% Test Brine",
+            salt_ratio=Decimal("2.80"),
+            default_duration_days=14,
+        )
+        batch = JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=self.sauerkraut,
+            ratio_template=disposable_tpl,
+            jar_id="SETNULL-01",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=timezone.localdate() - timedelta(days=1),
+            target_duration_days=14,
+            status=JarBatch.Status.FERMENTING,
+            salt_ratio=Decimal("2.80"),
+        )
+
+        disposable_tpl.delete()
+        batch.refresh_from_db()
+        self.assertIsNone(batch.ratio_template)
+        self.assertEqual(batch.salt_ratio, Decimal("2.80"))
+
+    def test_jar_batch_and_ratio_template_full_clean_enforce_model_rules(self):
+        today = timezone.localdate()
+        JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=self.sauerkraut,
+            jar_id="CLEAN-01",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=today - timedelta(days=3),
+            target_duration_days=14,
+            status=JarBatch.Status.FERMENTING,
+            salt_ratio=Decimal("2.20"),
+        )
+
+        # Model-level duplicate jar_id (BR-03), mismatched template (BR-05), future start_date,
+        # bad completion_date (BR-09), and out-of-range ratios/capacity
+        invalid_batch = JarBatch(
+            user=self.owner,
+            ferment_type=self.kimchi,
+            ratio_template=self.kraut_tpl,
+            jar_id="clean-01",
+            jar_capacity=Decimal("0.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=today + timedelta(days=3),
+            target_duration_days=5000,
+            status=JarBatch.Status.COMPLETED,
+            completion_date=None,
+            salt_ratio=Decimal("120.00"),
+            sugar_ratio=Decimal("-5.00"),
+        )
+        with self.assertRaises(ValidationError) as ctx:
+            invalid_batch.full_clean()
+        err_dict = ctx.exception.message_dict
+        for field in (
+            "jar_id",
+            "ratio_template",
+            "jar_capacity",
+            "start_date",
+            "target_duration_days",
+            "completion_date",
+            "salt_ratio",
+            "sugar_ratio",
+        ):
+            self.assertIn(field, err_dict)
+
+        # RatioTemplate.full_clean() requires at least salt_ratio or sugar_ratio
+        empty_tpl = RatioTemplate(
+            ferment_type=self.sauerkraut,
+            name="Blank Ratios Model Check",
+            salt_ratio=None,
+            sugar_ratio=None,
+            default_duration_days=10,
+        )
+        with self.assertRaises(ValidationError):
+            empty_tpl.full_clean()
+
+    def test_xss_payload_in_batch_notes_and_name_is_auto_escaped(self):
+        self.client.force_login(self.owner)
+        xss_script = "<script>alert(1)</script>"
+        batch = JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=self.sauerkraut,
+            jar_id="XSS-01",
+            batch_name=f"Safe Kraut {xss_script}",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=timezone.localdate() - timedelta(days=1),
+            target_duration_days=14,
+            status=JarBatch.Status.FERMENTING,
+            salt_ratio=Decimal("2.20"),
+            ingredients_notes=f"Cabbage + {xss_script}",
+        )
+
+        detail_resp = self.client.get(reverse("batch_detail", kwargs={"pk": batch.pk}))
+        self.assertEqual(detail_resp.status_code, 200)
+        self.assertNotContains(detail_resp, xss_script)
+        self.assertContains(detail_resp, "&lt;script&gt;alert(1)&lt;/script&gt;")
+
+        list_resp = self.client.get(reverse("batch_list"))
+        self.assertEqual(list_resp.status_code, 200)
+        self.assertNotContains(list_resp, xss_script)
+        self.assertContains(list_resp, "&lt;script&gt;alert(1)&lt;/script&gt;")

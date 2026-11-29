@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+
+{% block title %}Page Not Found{% endblock %}
+
+{% block content %}
+<section class="py-4 py-lg-5">
+    <div class="row justify-content-center">
+        <div class="col-lg-8">
+            <div class="soft-panel p-4 p-md-5">
+                <div class="eyebrow">404 · Page not found</div>
+                <h1 class="display-title mt-3">Empty shelf,<br>nothing here.</h1>
+                <p class="text-secondary mt-4 mb-4">
+                    The jar record, culture reference, or page you requested could not be found. It may have been removed or the URL may be mistyped.
+                </p>
+                <div class="d-flex flex-wrap gap-2">
+                    {% if user.is_authenticated %}
+                        <a href="{% if user.is_administrator %}{% url 'admin_dashboard' %}{% else %}{% url 'fermenter_dashboard' %}{% endif %}" class="btn btn-lime">
+                            Return to my dashboard <span aria-hidden="true">↗</span>
+                        </a>
+                        {% if not user.is_administrator %}
+                            <a href="{% url 'batch_list' %}" class="btn btn-outline-theme rounded-pill px-4">My batches</a>
+                        {% else %}
+                            <a href="{% url 'reference_library' %}" class="btn btn-outline-theme rounded-pill px-4">Culture library</a>
+                        {% endif %}
+                    {% else %}
+                        <a href="{% url 'login' %}" class="btn btn-lime">Sign in <span aria-hidden="true">↗</span></a>
+                        <a href="{% url 'signup' %}" class="btn btn-outline-theme rounded-pill px-4">Create account</a>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+{% endblock %}

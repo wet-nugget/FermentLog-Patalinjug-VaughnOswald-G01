@@ -6,6 +6,14 @@ class CustomUser(AbstractUser):
     """Custom user account for FermentLog supporting Home Fermenter and Administrator roles."""
 
     class Role(models.TextChoices):
+        """User role enumeration.
+
+        ISS-02 note: Stored DB value for Administrator is intentionally kept as
+        ``"ADMIN"`` (with display label ``"Administrator"``) rather than
+        ``"ADMINISTRATOR"`` from SDD v1.0 prose so the existing ``valid_user_role``
+        CheckConstraint and persisted user records remain backward-compatible.
+        """
+
         FERMENTER = "FERMENTER", "Home Fermenter"
         ADMIN = "ADMIN", "Administrator"
 

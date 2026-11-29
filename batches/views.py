@@ -1,10 +1,10 @@
 from decimal import Decimal, InvalidOperation
 
 from django.contrib import messages
-from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.messages.views import SuccessMessageMixin
 from django.core.exceptions import PermissionDenied
-from django.db.models import Q
+from django.db import IntegrityError, transaction
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse, reverse_lazy
 from django.views import View
@@ -58,7 +58,16 @@ def _parse_decimal_param(raw_value: str | None) -> Decimal | None:
         return None
 
 
-class RatioCalculatorView(LoginRequiredMixin, FormView):
+class FermenterBatchMixin(RoleRequiredMixin):
+    """Restrict jar batch inventory management and calculator to Home Fermenter accounts."""
+
+    required_role = CustomUser.Role.FERMENTER
+    denied_message = (
+        "Access denied: Jar batch inventories and the ratio calculator are reserved for Home Fermenter accounts."
+    )
+
+
+class RatioCalculatorView(FermenterBatchMixin, FormView):
     """Recipe & Ratio Calculator computing container working volume, salt, and sugar grams."""
 
     template_name = "batches/calculator.html"
@@ -108,6 +117,10 @@ class RatioCalculatorView(LoginRequiredMixin, FormView):
             salt_ratio=data.get("salt_ratio"),
             sugar_ratio=data.get("sugar_ratio"),
         )
+        messages.success(
+            self.request,
+            f"Calculated working volume ({calculation['working_volume_ml']} mL) and ingredient ratios.",
+        )
         return self.render_to_response(
             self.get_context_data(
                 form=form,
@@ -119,14 +132,12 @@ class RatioCalculatorView(LoginRequiredMixin, FormView):
             )
         )
 
-
-class FermenterBatchMixin(RoleRequiredMixin):
-    """Restrict jar batch inventory management to Home Fermenter accounts."""
-
-    required_role = CustomUser.Role.FERMENTER
-    denied_message = (
-        "Access denied: Jar batch inventories are reserved for Home Fermenter accounts."
-    )
+    def form_invalid(self, form):
+        messages.error(
+            self.request,
+            "Could not calculate ratios. Please fix the highlighted input errors.",
+        )
+        return super().form_invalid(form)
 
 
 class OwnerBatchMixin(FermenterBatchMixin):
@@ -177,18 +188,22 @@ class BatchListView(FermenterBatchMixin, ListView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        all_user_batches = JarBatch.objects.filter(user=self.request.user)
-        non_archived = all_user_batches.filter(is_archived=False)
-        context["fermenting_count"] = non_archived.filter(
-            status=JarBatch.Status.FERMENTING
-        ).count()
-        context["cold_storage_count"] = non_archived.filter(
-            status=JarBatch.Status.COLD_STORAGE
-        ).count()
-        context["completed_count"] = non_archived.filter(
-            status=JarBatch.Status.COMPLETED
-        ).count()
-        context["archived_count"] = all_user_batches.filter(is_archived=True).count()
+        counts = JarBatch.objects.filter(user=self.request.user).aggregate(
+            fermenting_count=Count(
+                "id",
+                filter=Q(is_archived=False, status=JarBatch.Status.FERMENTING),
+            ),
+            cold_storage_count=Count(
+                "id",
+                filter=Q(is_archived=False, status=JarBatch.Status.COLD_STORAGE),
+            ),
+            completed_count=Count(
+                "id",
+                filter=Q(is_archived=False, status=JarBatch.Status.COMPLETED),
+            ),
+            archived_count=Count("id", filter=Q(is_archived=True)),
+        )
+        context.update(counts)
         context["ferment_types"] = FermentType.objects.filter(is_active=True)
         context["status_choices"] = JarBatch.Status.choices
         context["show_archived"] = self.request.GET.get("archived") == "1"
@@ -240,7 +255,15 @@ class BatchCreateView(FermenterBatchMixin, CreateView):
 
     def form_valid(self, form):
         form.instance.user = self.request.user
-        response = super().form_valid(form)
+        try:
+            with transaction.atomic():
+                response = super().form_valid(form)
+        except IntegrityError:
+            form.add_error(
+                None,
+                "Could not save this batch because a conflicting jar record already exists or a database constraint was violated.",
+            )
+            return self.form_invalid(form)
         messages.success(
             self.request,
             f"Batch '{self.object.jar_id}' has been logged to your fermentation bench.",
@@ -285,7 +308,15 @@ class BatchUpdateView(OwnerBatchMixin, UpdateView):
         return context
 
     def form_valid(self, form):
-        response = super().form_valid(form)
+        try:
+            with transaction.atomic():
+                response = super().form_valid(form)
+        except IntegrityError:
+            form.add_error(
+                None,
+                "Could not update this batch due to a duplicate jar ID or database integrity constraint.",
+            )
+            return self.form_invalid(form)
         messages.success(
             self.request,
             f"Batch '{self.object.jar_id}' has been updated.",
@@ -307,11 +338,21 @@ class BatchArchiveToggleView(FermenterBatchMixin, View):
     """Toggle archive state for an owner-scoped jar batch."""
 
     def post(self, request, pk):
-        batch = get_object_or_404(JarBatch, pk=pk)
-        if batch.user_id != request.user.id:
-            raise PermissionDenied("You can only archive or restore your own jar batches.")
-        batch.is_archived = not batch.is_archived
-        batch.save(update_fields=["is_archived", "updated_at"])
+        try:
+            with transaction.atomic():
+                batch = get_object_or_404(JarBatch, pk=pk)
+                if batch.user_id != request.user.id:
+                    raise PermissionDenied(
+                        "You can only archive or restore your own jar batches."
+                    )
+                batch.is_archived = not batch.is_archived
+                batch.save(update_fields=["is_archived", "updated_at"])
+        except IntegrityError:
+            messages.error(
+                request,
+                "Could not update the archive status for this batch. Please try again.",
+            )
+            return redirect("batch_detail", pk=pk)
         state_word = "archived" if batch.is_archived else "restored to active inventory"
         messages.info(request, f"Batch '{batch.jar_id}' was {state_word}.")
         return redirect("batch_detail", pk=batch.pk)
@@ -327,7 +368,16 @@ class BatchDeleteView(OwnerBatchMixin, DeleteView):
 
     def form_valid(self, form):
         jar_id = self.object.jar_id
-        response = super().form_valid(form)
+        batch_pk = self.object.pk
+        try:
+            with transaction.atomic():
+                response = super().form_valid(form)
+        except IntegrityError:
+            messages.error(
+                self.request,
+                f"Could not delete batch '{jar_id}' because of a database integrity error.",
+            )
+            return redirect("batch_detail", pk=batch_pk)
         messages.success(self.request, f"Batch '{jar_id}' has been permanently deleted.")
         return response
 
@@ -366,6 +416,17 @@ class FermentTypeCreateView(AdminReferenceMixin, SuccessMessageMixin, CreateView
     success_url = reverse_lazy("reference_library")
     success_message = "Ferment category '%(name)s' has been added to the reference library."
 
+    def form_valid(self, form):
+        try:
+            with transaction.atomic():
+                return super().form_valid(form)
+        except IntegrityError:
+            form.add_error(
+                "name",
+                "A ferment category with this name already exists.",
+            )
+            return self.form_invalid(form)
+
     def form_invalid(self, form):
         messages.error(
             self.request,
@@ -382,6 +443,17 @@ class FermentTypeUpdateView(AdminReferenceMixin, SuccessMessageMixin, UpdateView
     template_name = "batches/ferment_type_form.html"
     success_url = reverse_lazy("reference_library")
     success_message = "Ferment category '%(name)s' has been updated."
+
+    def form_valid(self, form):
+        try:
+            with transaction.atomic():
+                return super().form_valid(form)
+        except IntegrityError:
+            form.add_error(
+                "name",
+                "A ferment category with this name already exists.",
+            )
+            return self.form_invalid(form)
 
     def form_invalid(self, form):
         messages.error(
@@ -400,6 +472,17 @@ class RatioTemplateCreateView(AdminReferenceMixin, SuccessMessageMixin, CreateVi
     success_url = reverse_lazy("reference_library")
     success_message = "Ratio template '%(name)s' has been created."
 
+    def form_valid(self, form):
+        try:
+            with transaction.atomic():
+                return super().form_valid(form)
+        except IntegrityError:
+            form.add_error(
+                None,
+                "Could not save this ratio template because a duplicate or invalid ratio constraint was hit.",
+            )
+            return self.form_invalid(form)
+
     def form_invalid(self, form):
         messages.error(
             self.request,
@@ -416,6 +499,17 @@ class RatioTemplateUpdateView(AdminReferenceMixin, SuccessMessageMixin, UpdateVi
     template_name = "batches/ratio_template_form.html"
     success_url = reverse_lazy("reference_library")
     success_message = "Ratio template '%(name)s' has been updated."
+
+    def form_valid(self, form):
+        try:
+            with transaction.atomic():
+                return super().form_valid(form)
+        except IntegrityError:
+            form.add_error(
+                None,
+                "Could not update this ratio template because a duplicate or invalid ratio constraint was hit.",
+            )
+            return self.form_invalid(form)
 
     def form_invalid(self, form):
         messages.error(
