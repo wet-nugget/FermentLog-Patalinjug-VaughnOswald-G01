@@ -21,6 +21,9 @@ __pycache__/
 db.sqlite3
 media/
 
+# Collected static files
+staticfiles/
+
 # OS & IDE files
 .DS_Store
 Thumbs.db
