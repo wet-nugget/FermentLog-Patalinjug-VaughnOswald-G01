@@ -1,9 +1,11 @@
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from django.conf import settings
-from django.test import SimpleTestCase, TestCase
+from django.core.management import call_command
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -360,3 +362,18 @@ class DeploymentReadinessTests(SimpleTestCase):
             ("HTTP_X_FORWARDED_PROTO", "https"),
         )
         self.assertTrue(callable(wsgi_application))
+
+    def test_login_page_references_static_css_and_js(self):
+        response = self.client.get(reverse("login"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "/static/css/fermentlog.css")
+        self.assertContains(response, "/static/js/theme.js")
+
+    def test_collectstatic_collects_app_and_admin_assets(self):
+        with TemporaryDirectory() as tmp_dir:
+            with override_settings(STATIC_ROOT=tmp_dir):
+                call_command("collectstatic", interactive=False, verbosity=0)
+                collected_root = Path(tmp_dir)
+                self.assertTrue((collected_root / "css" / "fermentlog.css").is_file())
+                self.assertTrue((collected_root / "js" / "theme.js").is_file())
+                self.assertTrue((collected_root / "admin" / "css" / "base.css").is_file())
