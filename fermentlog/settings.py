@@ -3,11 +3,15 @@ Django settings for fermentlog project.
 """
 
 import os
+import sys
+from collections.abc import Mapping
 from pathlib import Path
 
+import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+TESTING = "test" in sys.argv
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -59,11 +63,80 @@ else:
         )
     SECRET_KEY = _raw_secret_key
 
-ALLOWED_HOSTS = [
-    host.strip()
-    for host in os.environ.get("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
-    if host.strip()
-]
+def _build_allowed_hosts(raw_hosts: str, render_hostname: str = "") -> list[str]:
+    """Parse ALLOWED_HOSTS and append Render's external hostname if present."""
+    hosts = [host.strip() for host in raw_hosts.split(",") if host.strip()]
+    hostname = render_hostname.strip()
+    if hostname and hostname not in hosts:
+        hosts.append(hostname)
+    return hosts
+
+
+def _build_csrf_trusted_origins(raw_origins: str, render_hostname: str = "") -> list[str]:
+    """Parse CSRF_TRUSTED_ORIGINS and include Render's HTTPS origin if present."""
+    origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
+    hostname = render_hostname.strip()
+    if hostname:
+        render_origin = f"https://{hostname}"
+        if render_origin not in origins:
+            origins.append(render_origin)
+    return origins
+
+
+def _build_databases(env: Mapping[str, str], base_dir: Path) -> dict:
+    """Build DATABASES from DATABASE_URL or explicit DB_* settings."""
+    db_engine = env.get("DB_ENGINE", "django.db.backends.postgresql")
+    database_url = env.get("DATABASE_URL", "").strip()
+
+    if database_url and db_engine != "django.db.backends.sqlite3":
+        is_postgres = database_url.startswith(("postgres://", "postgresql://"))
+        return {
+            "default": dj_database_url.parse(
+                database_url,
+                conn_max_age=600,
+                ssl_require=is_postgres,
+            )
+        }
+
+    if db_engine == "django.db.backends.sqlite3":
+        sqlite_name = env.get("DB_NAME", "db.sqlite3")
+        if sqlite_name == ":memory:":
+            sqlite_path: str | Path = ":memory:"
+        else:
+            sqlite_path = Path(sqlite_name)
+            if not sqlite_path.is_absolute():
+                sqlite_path = base_dir / sqlite_path
+        return {
+            "default": {
+                "ENGINE": "django.db.backends.sqlite3",
+                "NAME": sqlite_path,
+            }
+        }
+
+    db_config: dict = {
+        "ENGINE": db_engine,
+        "NAME": env.get("DB_NAME", "postgres"),
+        "USER": env.get("DB_USER", "postgres"),
+        "PASSWORD": env.get("DB_PASSWORD", ""),
+        "HOST": env.get("DB_HOST", "localhost"),
+        "PORT": env.get("DB_PORT", "5432"),
+    }
+    if db_engine == "django.db.backends.postgresql":
+        db_config["OPTIONS"] = {
+            "sslmode": env.get("DB_SSLMODE", "prefer"),
+        }
+    return {"default": db_config}
+
+
+_render_external_hostname = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "")
+ALLOWED_HOSTS = _build_allowed_hosts(
+    os.environ.get("ALLOWED_HOSTS", "localhost,127.0.0.1"),
+    _render_external_hostname,
+)
+CSRF_TRUSTED_ORIGINS = _build_csrf_trusted_origins(
+    os.environ.get("CSRF_TRUSTED_ORIGINS", ""),
+    _render_external_hostname,
+)
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -79,6 +152,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -106,38 +180,7 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "fermentlog.wsgi.application"
 
-DB_ENGINE = os.environ.get("DB_ENGINE", "django.db.backends.postgresql")
-
-if DB_ENGINE == "django.db.backends.sqlite3":
-    _sqlite_name = os.environ.get("DB_NAME", "db.sqlite3")
-    if _sqlite_name == ":memory:":
-        _sqlite_path = ":memory:"
-    else:
-        _sqlite_path = Path(_sqlite_name)
-        if not _sqlite_path.is_absolute():
-            _sqlite_path = BASE_DIR / _sqlite_path
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.sqlite3",
-            "NAME": _sqlite_path,
-        }
-    }
-else:
-    DATABASES = {
-        "default": {
-            "ENGINE": DB_ENGINE,
-            "NAME": os.environ.get("DB_NAME", "postgres"),
-            "USER": os.environ.get("DB_USER", "postgres"),
-            "PASSWORD": os.environ.get("DB_PASSWORD", ""),
-            "HOST": os.environ.get("DB_HOST", "localhost"),
-            "PORT": os.environ.get("DB_PORT", "5432"),
-        }
-    }
-
-    if DB_ENGINE == "django.db.backends.postgresql":
-        DATABASES["default"]["OPTIONS"] = {
-            "sslmode": os.environ.get("DB_SSLMODE", "prefer"),
-        }
+DATABASES = _build_databases(os.environ, BASE_DIR)
 
 AUTH_PASSWORD_VALIDATORS = [
     {
@@ -159,7 +202,21 @@ TIME_ZONE = "UTC"
 USE_I18N = True
 USE_TZ = True
 
-STATIC_URL = "static/"
+STATIC_URL = "/static/"
+STATICFILES_DIRS = [BASE_DIR / "static"] if (BASE_DIR / "static").exists() else []
+STATIC_ROOT = BASE_DIR / "staticfiles"
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
+    "staticfiles": {
+        "BACKEND": (
+            "django.contrib.staticfiles.storage.StaticFilesStorage"
+            if (DEBUG or TESTING)
+            else "whitenoise.storage.CompressedManifestStaticFilesStorage"
+        ),
+    },
+}
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
@@ -174,6 +231,8 @@ SECURE_CONTENT_TYPE_NOSNIFF = True
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SECURE = _env_bool("SESSION_COOKIE_SECURE", not DEBUG)
 CSRF_COOKIE_SECURE = _env_bool("CSRF_COOKIE_SECURE", not DEBUG)
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+SECURE_SSL_REDIRECT = _env_bool("SECURE_SSL_REDIRECT", False)
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
 SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY", "")

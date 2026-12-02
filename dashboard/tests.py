@@ -1,12 +1,20 @@
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 
-from django.test import TestCase
+from django.conf import settings
+from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
 from accounts.models import CustomUser
 from batches.models import FermentType, JarBatch, RatioTemplate
+from fermentlog.settings import (
+    _build_allowed_hosts,
+    _build_csrf_trusted_origins,
+    _build_databases,
+)
+from fermentlog.wsgi import application as wsgi_application
 
 
 class RoleDashboardAccessTests(TestCase):
@@ -265,3 +273,90 @@ class DashboardQueryEfficiencyAndMetricsTests(TestCase):
         self.assertEqual(ref_map["Logged Jar Batches"], 3)
         self.assertEqual(ref_map["Standard Ferment Categories"], FermentType.objects.count())
         self.assertEqual(ref_map["Brine & Sugar Ratio Templates"], RatioTemplate.objects.count())
+
+
+class DeploymentReadinessTests(SimpleTestCase):
+    """Verify production WSGI, WhiteNoise, host/CSRF, and database config helpers."""
+
+    def test_whitenoise_middleware_immediately_follows_security_middleware(self):
+        security_idx = settings.MIDDLEWARE.index(
+            "django.middleware.security.SecurityMiddleware"
+        )
+        self.assertEqual(
+            settings.MIDDLEWARE[security_idx + 1],
+            "whitenoise.middleware.WhiteNoiseMiddleware",
+        )
+
+    def test_allowed_hosts_and_csrf_trusted_origins_include_render_hostname(self):
+        hosts = _build_allowed_hosts("localhost, 127.0.0.1", "fermentlog.onrender.com")
+        self.assertEqual(hosts, ["localhost", "127.0.0.1", "fermentlog.onrender.com"])
+        self.assertEqual(
+            _build_allowed_hosts("fermentlog.onrender.com", "fermentlog.onrender.com"),
+            ["fermentlog.onrender.com"],
+        )
+
+        origins = _build_csrf_trusted_origins(
+            "https://custom.fermentlog.test",
+            "fermentlog.onrender.com",
+        )
+        self.assertEqual(
+            origins,
+            ["https://custom.fermentlog.test", "https://fermentlog.onrender.com"],
+        )
+        self.assertEqual(
+            _build_csrf_trusted_origins(
+                "https://fermentlog.onrender.com",
+                "fermentlog.onrender.com",
+            ),
+            ["https://fermentlog.onrender.com"],
+        )
+
+    def test_database_builder_supports_database_url_and_sqlite_override(self):
+        base_dir = Path("/tmp/fermentlog")
+        pg_config = _build_databases(
+            {
+                "DATABASE_URL": "postgresql://postgres:secret@db.example.supabase.co:5432/postgres"
+            },
+            base_dir,
+        )
+        self.assertEqual(
+            pg_config["default"]["ENGINE"],
+            "django.db.backends.postgresql",
+        )
+        self.assertEqual(pg_config["default"]["HOST"], "db.example.supabase.co")
+        self.assertEqual(pg_config["default"]["OPTIONS"]["sslmode"], "require")
+
+        sqlite_override = _build_databases(
+            {
+                "DATABASE_URL": "postgresql://postgres:secret@db.example.supabase.co:5432/postgres",
+                "DB_ENGINE": "django.db.backends.sqlite3",
+                "DB_NAME": ":memory:",
+            },
+            base_dir,
+        )
+        self.assertEqual(
+            sqlite_override["default"],
+            {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"},
+        )
+
+        explicit_pg = _build_databases(
+            {
+                "DB_ENGINE": "django.db.backends.postgresql",
+                "DB_NAME": "fermentdb",
+                "DB_USER": "fermentuser",
+                "DB_PASSWORD": "pw",
+                "DB_HOST": "pg.internal",
+                "DB_PORT": "5432",
+                "DB_SSLMODE": "prefer",
+            },
+            base_dir,
+        )
+        self.assertEqual(explicit_pg["default"]["NAME"], "fermentdb")
+        self.assertEqual(explicit_pg["default"]["OPTIONS"]["sslmode"], "prefer")
+
+    def test_proxy_ssl_header_and_wsgi_application_are_configured(self):
+        self.assertEqual(
+            settings.SECURE_PROXY_SSL_HEADER,
+            ("HTTP_X_FORWARDED_PROTO", "https"),
+        )
+        self.assertTrue(callable(wsgi_application))
