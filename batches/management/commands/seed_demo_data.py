@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from django.core.management.base import BaseCommand
@@ -6,7 +6,8 @@ from django.db import transaction
 from django.utils import timezone
 
 from accounts.models import CustomUser
-from batches.models import FermentType, JarBatch, RatioTemplate
+from batches.models import FermentType, JarBatch, MaintenanceTask, RatioTemplate
+from batches.services import generate_maintenance_schedule
 
 
 class Command(BaseCommand):
@@ -100,11 +101,22 @@ class Command(BaseCommand):
         ]
 
         for entry in demo_batches:
-            JarBatch.objects.update_or_create(
+            batch, _ = JarBatch.objects.update_or_create(
                 user=fermenter_user,
                 jar_id=entry["jar_id"],
                 defaults=entry,
             )
+            generate_maintenance_schedule(batch)
+            if batch.status != JarBatch.Status.COMPLETED:
+                for task in batch.maintenance_tasks.filter(
+                    scheduled_date__lt=today,
+                    status=MaintenanceTask.Status.PENDING,
+                ):
+                    task.status = MaintenanceTask.Status.COMPLETED
+                    task.completed_at = timezone.make_aware(
+                        datetime.combine(task.scheduled_date, time(9, 30))
+                    )
+                    task.save(update_fields=["status", "completed_at"])
 
         self.stdout.write(
             self.style.SUCCESS(

@@ -13,7 +13,7 @@ from django.utils import timezone
 from accounts.models import CustomUser
 
 from .calculations import calculate_batch_ratios
-from .models import FermentType, JarBatch, RatioTemplate
+from .models import FermentType, JarBatch, MaintenanceTask, RatioTemplate
 
 
 class RatioCalculatorTests(TestCase):
@@ -1134,3 +1134,203 @@ class ErrorHandlingAndIntegrityTests(TestCase):
         self.assertEqual(list_resp.status_code, 200)
         self.assertNotContains(list_resp, xss_script)
         self.assertContains(list_resp, "&lt;script&gt;alert(1)&lt;/script&gt;")
+
+
+class MaintenanceTaskTests(TestCase):
+    """Auto-generation, safe regeneration, POST-only toggles, validation, and IDOR checks."""
+
+    def setUp(self):
+        self.password = "BrineBatch!2026"
+        self.owner = CustomUser.objects.create_user(
+            username="task_owner",
+            email="task_owner@fermentlog.test",
+            password=self.password,
+            first_name="Task",
+            last_name="Owner",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.other = CustomUser.objects.create_user(
+            username="task_other",
+            email="task_other@fermentlog.test",
+            password=self.password,
+            first_name="Other",
+            last_name="User",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.admin = CustomUser.objects.create_user(
+            username="task_admin",
+            email="task_admin@fermentlog.test",
+            password=self.password,
+            first_name="Task",
+            last_name="Admin",
+            role=CustomUser.Role.ADMIN,
+        )
+        self.sauerkraut = FermentType.objects.get(name="Sauerkraut")
+
+    def test_batch_create_auto_generates_schedule_and_start_date_edit_preserves_completed(self):
+        self.client.force_login(self.owner)
+        start = timezone.localdate() - timedelta(days=4)
+        create_resp = self.client.post(
+            reverse("batch_create"),
+            {
+                "jar_id": "TASK-01",
+                "batch_name": "Scheduled Kraut",
+                "ferment_type": self.sauerkraut.pk,
+                "jar_capacity": "1000.00",
+                "vessel_material": "Glass Mason Jar",
+                "start_date": start.isoformat(),
+                "target_duration_days": "14",
+                "salt_ratio": "2.20",
+                "status": JarBatch.Status.FERMENTING,
+            },
+        )
+        batch = JarBatch.objects.get(user=self.owner, jar_id="TASK-01")
+        self.assertRedirects(create_resp, reverse("batch_detail", kwargs={"pk": batch.pk}))
+        self.assertGreaterEqual(batch.maintenance_tasks.count(), 6)
+
+        # Complete the first task and verify editing start_date keeps completed tasks intact
+        first_task = batch.maintenance_tasks.order_by("scheduled_date").first()
+        toggle_resp = self.client.post(
+            reverse("task_toggle", kwargs={"pk": first_task.pk}),
+            {"next": reverse("task_list")},
+        )
+        self.assertRedirects(toggle_resp, reverse("task_list"))
+        first_task.refresh_from_db()
+        self.assertEqual(first_task.status, MaintenanceTask.Status.COMPLETED)
+        self.assertIsNotNone(first_task.completed_at)
+
+        new_start = start - timedelta(days=2)
+        edit_resp = self.client.post(
+            reverse("batch_edit", kwargs={"pk": batch.pk}),
+            {
+                "jar_id": "TASK-01",
+                "batch_name": "Scheduled Kraut",
+                "ferment_type": self.sauerkraut.pk,
+                "jar_capacity": "1000.00",
+                "vessel_material": "Glass Mason Jar",
+                "start_date": new_start.isoformat(),
+                "target_duration_days": "14",
+                "salt_ratio": "2.20",
+                "status": JarBatch.Status.FERMENTING,
+            },
+        )
+        self.assertRedirects(edit_resp, reverse("batch_detail", kwargs={"pk": batch.pk}))
+        self.assertTrue(
+            batch.maintenance_tasks.filter(
+                pk=first_task.pk, status=MaintenanceTask.Status.COMPLETED
+            ).exists()
+        )
+        self.assertTrue(
+            batch.maintenance_tasks.filter(
+                status=MaintenanceTask.Status.PENDING,
+                scheduled_date=new_start + timedelta(days=14),
+            ).exists()
+        )
+
+    def test_manual_task_validation_and_delete_confirmation(self):
+        self.client.force_login(self.owner)
+        start = timezone.localdate() - timedelta(days=5)
+        batch = JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=self.sauerkraut,
+            jar_id="TASK-VAL",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=start,
+            target_duration_days=14,
+            status=JarBatch.Status.FERMENTING,
+            salt_ratio=Decimal("2.20"),
+        )
+
+        # Reject blank task_type and scheduled_date before batch.start_date
+        bad_resp = self.client.post(
+            reverse("task_create", kwargs={"batch_pk": batch.pk}),
+            {
+                "task_type": "   ",
+                "scheduled_date": (start - timedelta(days=1)).isoformat(),
+            },
+        )
+        self.assertEqual(bad_resp.status_code, 200)
+        self.assertEqual(batch.maintenance_tasks.count(), 0)
+
+        good_resp = self.client.post(
+            reverse("task_create", kwargs={"batch_pk": batch.pk}),
+            {
+                "task_type": "Skim surface brine",
+                "scheduled_date": timezone.localdate().isoformat(),
+                "notes": "Check weight stone placement",
+            },
+        )
+        self.assertRedirects(good_resp, reverse("batch_detail", kwargs={"pk": batch.pk}))
+        task = batch.maintenance_tasks.get(task_type="Skim surface brine")
+        self.assertFalse(task.is_auto_generated)
+
+        # GET on task_delete renders confirmation; POST deletes it
+        del_get = self.client.get(reverse("task_delete", kwargs={"pk": task.pk}))
+        self.assertEqual(del_get.status_code, 200)
+        self.assertTemplateUsed(del_get, "batches/task_confirm_delete.html")
+        del_post = self.client.post(reverse("task_delete", kwargs={"pk": task.pk}))
+        self.assertRedirects(del_post, reverse("batch_detail", kwargs={"pk": batch.pk}))
+        self.assertFalse(MaintenanceTask.objects.filter(pk=task.pk).exists())
+
+    def test_task_access_control_post_only_and_idor(self):
+        batch = JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=self.sauerkraut,
+            jar_id="TASK-SEC",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=timezone.localdate() - timedelta(days=2),
+            target_duration_days=14,
+            status=JarBatch.Status.FERMENTING,
+            salt_ratio=Decimal("2.20"),
+        )
+        task = MaintenanceTask.objects.create(
+            batch=batch,
+            task_type="Burp jar",
+            scheduled_date=timezone.localdate(),
+        )
+
+        # Anonymous redirected to login
+        self.assertRedirects(
+            self.client.get(reverse("task_list")),
+            f"{reverse('login')}?next={reverse('task_list')}",
+        )
+
+        # Admin blocked (403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(reverse("task_list")).status_code, 403)
+
+        # Another fermenter blocked (403) on create, toggle, delete, regenerate
+        self.client.force_login(self.other)
+        self.assertEqual(
+            self.client.get(reverse("task_create", kwargs={"batch_pk": batch.pk})).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(reverse("task_toggle", kwargs={"pk": task.pk})).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(reverse("task_delete", kwargs={"pk": task.pk})).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse("batch_regenerate_tasks", kwargs={"pk": batch.pk})
+            ).status_code,
+            403,
+        )
+
+        # Owner GET to POST-only endpoints returns 405
+        self.client.force_login(self.owner)
+        self.assertEqual(
+            self.client.get(reverse("task_toggle", kwargs={"pk": task.pk})).status_code,
+            405,
+        )
+        self.assertEqual(
+            self.client.get(
+                reverse("batch_regenerate_tasks", kwargs={"pk": batch.pk})
+            ).status_code,
+            405,
+        )
