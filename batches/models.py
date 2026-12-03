@@ -416,3 +416,94 @@ class JarBatch(models.Model):
 
     def __str__(self) -> str:
         return f"{self.jar_id} — {self.ferment_type.name} ({self.get_status_display()})"
+
+
+class MaintenanceTask(models.Model):
+    """Scheduled or ad-hoc maintenance action associated with a JarBatch."""
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        COMPLETED = "COMPLETED", "Completed"
+
+    batch = models.ForeignKey(
+        JarBatch,
+        on_delete=models.CASCADE,
+        related_name="maintenance_tasks",
+    )
+    task_type = models.CharField(
+        max_length=100,
+        help_text="Action such as Burp CO2, Feed culture, or Move to cold storage.",
+    )
+    scheduled_date = models.DateField()
+    completed_at = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    notes = models.TextField(blank=True)
+    is_auto_generated = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "maintenance_tasks"
+        ordering = ["scheduled_date", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=["PENDING", "COMPLETED"]),
+                name="valid_maintenance_task_status",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="COMPLETED", completed_at__isnull=False)
+                    | models.Q(status="PENDING", completed_at__isnull=True)
+                ),
+                name="maintenance_task_completed_at_status_rule",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        self.task_type = (self.task_type or "").strip()
+        if not self.task_type:
+            errors["task_type"] = "Enter a maintenance task description."
+
+        if (
+            self.batch_id
+            and self.scheduled_date
+            and self.batch.start_date
+            and self.scheduled_date < self.batch.start_date
+        ):
+            errors["scheduled_date"] = (
+                "Scheduled date cannot be earlier than the batch start date."
+            )
+
+        if self.status == self.Status.COMPLETED and not self.completed_at:
+            errors["completed_at"] = (
+                "Completion timestamp is required when marking a task Completed."
+            )
+        elif self.status == self.Status.PENDING and self.completed_at is not None:
+            errors["completed_at"] = (
+                "Pending tasks cannot have a completion timestamp."
+            )
+
+        if errors:
+            raise ValidationError(errors)
+
+    @property
+    def is_overdue(self) -> bool:
+        return (
+            self.status == self.Status.PENDING
+            and self.scheduled_date < timezone.localdate()
+        )
+
+    @property
+    def is_due_today(self) -> bool:
+        return (
+            self.status == self.Status.PENDING
+            and self.scheduled_date == timezone.localdate()
+        )
+
+    def __str__(self) -> str:
+        return f"{self.batch.jar_id} · {self.task_type} ({self.scheduled_date})"

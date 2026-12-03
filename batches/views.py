@@ -7,6 +7,8 @@ from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse, reverse_lazy
+from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 from django.views.generic import (
     CreateView,
@@ -25,10 +27,12 @@ from .calculations import calculate_batch_ratios
 from .forms import (
     FermentTypeForm,
     JarBatchForm,
+    MaintenanceTaskForm,
     RatioCalculatorForm,
     RatioTemplateForm,
 )
-from .models import FermentType, JarBatch, RatioTemplate
+from .models import FermentType, JarBatch, MaintenanceTask, RatioTemplate
+from .services import generate_maintenance_schedule
 
 
 def _build_active_templates_payload():
@@ -258,15 +262,21 @@ class BatchCreateView(FermenterBatchMixin, CreateView):
         try:
             with transaction.atomic():
                 response = super().form_valid(form)
+                created_tasks = generate_maintenance_schedule(self.object)
         except IntegrityError:
             form.add_error(
                 None,
                 "Could not save this batch because a conflicting jar record already exists or a database constraint was violated.",
             )
             return self.form_invalid(form)
+        task_suffix = (
+            f" ({len(created_tasks)} maintenance task{'s' if len(created_tasks) != 1 else ''} scheduled)."
+            if created_tasks
+            else "."
+        )
         messages.success(
             self.request,
-            f"Batch '{self.object.jar_id}' has been logged to your fermentation bench.",
+            f"Batch '{self.object.jar_id}' has been logged to your fermentation bench{task_suffix}",
         )
         return response
 
@@ -288,6 +298,18 @@ class BatchDetailView(OwnerBatchMixin, DetailView):
     template_name = "batches/batch_detail.html"
     context_object_name = "batch"
 
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        tasks = list(self.object.maintenance_tasks.all())
+        context["maintenance_tasks"] = tasks
+        context["pending_task_count"] = sum(
+            1 for t in tasks if t.status == MaintenanceTask.Status.PENDING
+        )
+        context["completed_task_count"] = sum(
+            1 for t in tasks if t.status == MaintenanceTask.Status.COMPLETED
+        )
+        return context
+
 
 class BatchUpdateView(OwnerBatchMixin, UpdateView):
     """Owner-scoped update view for modifying jar metadata, ratios, status, and notes."""
@@ -308,9 +330,29 @@ class BatchUpdateView(OwnerBatchMixin, UpdateView):
         return context
 
     def form_valid(self, form):
+        previous_schedule_key = (
+            JarBatch.objects.filter(pk=self.object.pk)
+            .values_list(
+                "start_date",
+                "ferment_type_id",
+                "target_duration_days",
+                "status",
+                "is_archived",
+            )
+            .first()
+        )
         try:
             with transaction.atomic():
                 response = super().form_valid(form)
+                current_schedule_key = (
+                    self.object.start_date,
+                    self.object.ferment_type_id,
+                    self.object.target_duration_days,
+                    self.object.status,
+                    self.object.is_archived,
+                )
+                if current_schedule_key != previous_schedule_key:
+                    generate_maintenance_schedule(self.object, replace_pending=True)
         except IntegrityError:
             form.add_error(
                 None,
@@ -380,6 +422,218 @@ class BatchDeleteView(OwnerBatchMixin, DeleteView):
             return redirect("batch_detail", pk=batch_pk)
         messages.success(self.request, f"Batch '{jar_id}' has been permanently deleted.")
         return response
+
+
+class MaintenanceTaskListView(FermenterBatchMixin, ListView):
+    """Owner-scoped maintenance schedule across active and completed jar batches."""
+
+    model = MaintenanceTask
+    template_name = "batches/task_list.html"
+    context_object_name = "tasks"
+
+    def get_queryset(self):
+        today = timezone.localdate()
+        queryset = (
+            MaintenanceTask.objects.select_related("batch", "batch__ferment_type")
+            .filter(batch__user=self.request.user, batch__is_archived=False)
+        )
+        task_filter = (self.request.GET.get("filter") or "pending").strip()
+        if task_filter == "overdue":
+            queryset = queryset.filter(
+                status=MaintenanceTask.Status.PENDING, scheduled_date__lt=today
+            )
+        elif task_filter == "completed":
+            queryset = queryset.filter(status=MaintenanceTask.Status.COMPLETED)
+        elif task_filter == "pending":
+            queryset = queryset.filter(status=MaintenanceTask.Status.PENDING)
+
+        batch_id = (self.request.GET.get("batch") or "").strip()
+        if batch_id.isdigit():
+            queryset = queryset.filter(batch_id=int(batch_id))
+        return queryset
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        today = timezone.localdate()
+        base_qs = MaintenanceTask.objects.filter(
+            batch__user=self.request.user, batch__is_archived=False
+        )
+        counts = base_qs.aggregate(
+            pending_count=Count("id", filter=Q(status=MaintenanceTask.Status.PENDING)),
+            overdue_count=Count(
+                "id",
+                filter=Q(
+                    status=MaintenanceTask.Status.PENDING,
+                    scheduled_date__lt=today,
+                ),
+            ),
+            due_today_count=Count(
+                "id",
+                filter=Q(
+                    status=MaintenanceTask.Status.PENDING,
+                    scheduled_date=today,
+                ),
+            ),
+            completed_count=Count(
+                "id", filter=Q(status=MaintenanceTask.Status.COMPLETED)
+            ),
+        )
+        context.update(counts)
+        context["selected_filter"] = (self.request.GET.get("filter") or "pending").strip()
+        context["selected_batch"] = (self.request.GET.get("batch") or "").strip()
+        context["user_batches"] = JarBatch.objects.filter(
+            user=self.request.user, is_archived=False
+        ).order_by("jar_id")
+        return context
+
+
+class MaintenanceTaskCreateView(FermenterBatchMixin, CreateView):
+    """Create a manual maintenance task on an owner's jar batch."""
+
+    model = MaintenanceTask
+    form_class = MaintenanceTaskForm
+    template_name = "batches/task_form.html"
+
+    def dispatch(self, request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return self.handle_no_permission()
+        if request.user.role != self.required_role:
+            raise PermissionDenied(self.denied_message)
+        self.batch = get_object_or_404(
+            JarBatch.objects.select_related("ferment_type"),
+            pk=kwargs["batch_pk"],
+        )
+        if self.batch.user_id != request.user.id:
+            raise PermissionDenied("You can only schedule tasks for your own jar batches.")
+        return super(RoleRequiredMixin, self).dispatch(request, *args, **kwargs)
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["batch"] = self.batch
+        return kwargs
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["batch"] = self.batch
+        return context
+
+    def form_valid(self, form):
+        form.instance.batch = self.batch
+        form.instance.is_auto_generated = False
+        try:
+            with transaction.atomic():
+                response = super().form_valid(form)
+        except IntegrityError:
+            form.add_error(None, "Could not save this maintenance task.")
+            return self.form_invalid(form)
+        messages.success(
+            self.request,
+            f"Added maintenance task '{self.object.task_type}' for {self.batch.jar_id}.",
+        )
+        return response
+
+    def form_invalid(self, form):
+        messages.error(
+            self.request,
+            "Could not add the maintenance task. Please fix the highlighted errors.",
+        )
+        return super().form_invalid(form)
+
+    def get_success_url(self):
+        return reverse("batch_detail", kwargs={"pk": self.batch.pk})
+
+
+class MaintenanceTaskToggleView(FermenterBatchMixin, View):
+    """POST-only toggle between PENDING and COMPLETED for an owner's task."""
+
+    def post(self, request, pk):
+        try:
+            with transaction.atomic():
+                task = get_object_or_404(
+                    MaintenanceTask.objects.select_related("batch"),
+                    pk=pk,
+                )
+                if task.batch.user_id != request.user.id:
+                    raise PermissionDenied(
+                        "You can only update maintenance tasks for your own jar batches."
+                    )
+                if task.status == MaintenanceTask.Status.COMPLETED:
+                    task.status = MaintenanceTask.Status.PENDING
+                    task.completed_at = None
+                    action_word = "reopened"
+                else:
+                    task.status = MaintenanceTask.Status.COMPLETED
+                    task.completed_at = timezone.now()
+                    action_word = "marked completed"
+                task.save(update_fields=["status", "completed_at"])
+        except IntegrityError:
+            messages.error(request, "Could not update task status. Please try again.")
+            return redirect("task_list")
+
+        messages.success(
+            request,
+            f"Task '{task.task_type}' for {task.batch.jar_id} {action_word}.",
+        )
+        next_url = (request.POST.get("next") or "").strip()
+        if next_url and url_has_allowed_host_and_scheme(
+            next_url, allowed_hosts={request.get_host()}
+        ):
+            return redirect(next_url)
+        return redirect("batch_detail", pk=task.batch_id)
+
+
+class MaintenanceTaskDeleteView(FermenterBatchMixin, DeleteView):
+    """Owner-scoped confirmation and deletion view for a maintenance task."""
+
+    model = MaintenanceTask
+    template_name = "batches/task_confirm_delete.html"
+    context_object_name = "task"
+
+    def get_queryset(self):
+        return MaintenanceTask.objects.select_related("batch", "batch__ferment_type")
+
+    def get_object(self, queryset=None):
+        obj = super().get_object(queryset=queryset)
+        if obj.batch.user_id != self.request.user.id:
+            raise PermissionDenied(
+                "You can only delete maintenance tasks for your own jar batches."
+            )
+        return obj
+
+    def get_success_url(self):
+        return reverse("batch_detail", kwargs={"pk": self.object.batch_id})
+
+    def form_valid(self, form):
+        batch_pk = self.object.batch_id
+        task_label = self.object.task_type
+        try:
+            with transaction.atomic():
+                response = super().form_valid(form)
+        except IntegrityError:
+            messages.error(self.request, "Could not delete this maintenance task.")
+            return redirect("batch_detail", pk=batch_pk)
+        messages.success(self.request, f"Maintenance task '{task_label}' was deleted.")
+        return response
+
+
+class BatchRegenerateTasksView(FermenterBatchMixin, View):
+    """POST-only action to regenerate pending auto-generated tasks for a batch."""
+
+    def post(self, request, pk):
+        with transaction.atomic():
+            batch = get_object_or_404(
+                JarBatch.objects.select_related("ferment_type"), pk=pk
+            )
+            if batch.user_id != request.user.id:
+                raise PermissionDenied(
+                    "You can only manage schedules for your own jar batches."
+                )
+            created = generate_maintenance_schedule(batch, replace_pending=True)
+        messages.info(
+            request,
+            f"Refreshed maintenance schedule for '{batch.jar_id}' ({len(created)} pending task{'s' if len(created) != 1 else ''}).",
+        )
+        return redirect("batch_detail", pk=batch.pk)
 
 
 class AdminReferenceMixin(RoleRequiredMixin):
