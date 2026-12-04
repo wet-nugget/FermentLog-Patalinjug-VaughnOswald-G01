@@ -6,7 +6,13 @@ from django.db import transaction
 from django.utils import timezone
 
 from accounts.models import CustomUser
-from batches.models import FermentType, JarBatch, MaintenanceTask, RatioTemplate
+from batches.models import (
+    FermentType,
+    InspectionLog,
+    JarBatch,
+    MaintenanceTask,
+    RatioTemplate,
+)
 from batches.services import generate_maintenance_schedule
 
 
@@ -117,6 +123,43 @@ class Command(BaseCommand):
                         datetime.combine(task.scheduled_date, time(9, 30))
                     )
                     task.save(update_fields=["status", "completed_at"])
+
+            if entry["jar_id"] == "JAR-01":
+                InspectionLog.objects.update_or_create(
+                    batch=batch,
+                    inspection_date=today - timedelta(days=2),
+                    defaults={
+                        "ph_reading": Decimal("4.10"),
+                        "flavor_profile": "Bright, mild tang, crisp cabbage",
+                        "visual_notes": "Active CO2 bubbles along glass wall; brine clear and submerged.",
+                        "is_final": False,
+                        "bottling_date": None,
+                    },
+                )
+            elif entry["jar_id"] == "JAR-02":
+                InspectionLog.objects.update_or_create(
+                    batch=batch,
+                    inspection_date=today - timedelta(days=3),
+                    defaults={
+                        "ph_reading": Decimal("3.85"),
+                        "flavor_profile": "Spicy gochugaru, garlicky, effervescent",
+                        "visual_notes": "Vibrant crimson paste; clean aroma, transferred to cold storage.",
+                        "is_final": False,
+                        "bottling_date": None,
+                    },
+                )
+            elif entry["jar_id"] == "JAR-03":
+                InspectionLog.objects.update_or_create(
+                    batch=batch,
+                    inspection_date=batch.completion_date or (today - timedelta(days=2)),
+                    defaults={
+                        "ph_reading": Decimal("3.15"),
+                        "flavor_profile": "Floral jasmine, balanced sweet-tart, fizzy",
+                        "visual_notes": "Smooth cream SCOBY pellicle; bottled clear amber F1 tea.",
+                        "is_final": True,
+                        "bottling_date": batch.completion_date or (today - timedelta(days=2)),
+                    },
+                )
 
         self.stdout.write(
             self.style.SUCCESS(

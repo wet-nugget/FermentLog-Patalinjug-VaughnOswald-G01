@@ -26,12 +26,13 @@ from dashboard.views import RoleRequiredMixin
 from .calculations import calculate_batch_ratios
 from .forms import (
     FermentTypeForm,
+    InspectionLogForm,
     JarBatchForm,
     MaintenanceTaskForm,
     RatioCalculatorForm,
     RatioTemplateForm,
 )
-from .models import FermentType, JarBatch, MaintenanceTask, RatioTemplate
+from .models import FermentType, InspectionLog, JarBatch, MaintenanceTask, RatioTemplate
 from .services import generate_maintenance_schedule
 
 
@@ -308,6 +309,7 @@ class BatchDetailView(OwnerBatchMixin, DetailView):
         context["completed_task_count"] = sum(
             1 for t in tasks if t.status == MaintenanceTask.Status.COMPLETED
         )
+        context["inspection_logs"] = list(self.object.inspection_logs.all())
         return context
 
 
@@ -634,6 +636,169 @@ class BatchRegenerateTasksView(FermenterBatchMixin, View):
             f"Refreshed maintenance schedule for '{batch.jar_id}' ({len(created)} pending task{'s' if len(created) != 1 else ''}).",
         )
         return redirect("batch_detail", pk=batch.pk)
+
+
+def _sync_batch_completion_from_inspection(form, inspection: InspectionLog) -> bool:
+    """Update parent JarBatch to COMPLETED when requested with a bottling date."""
+    if form.cleaned_data.get("complete_batch") and inspection.bottling_date:
+        batch = inspection.batch
+        batch.status = JarBatch.Status.COMPLETED
+        batch.completion_date = inspection.bottling_date
+        batch.full_clean()
+        batch.save()
+        return True
+    return False
+
+
+class InspectionCreateView(FermenterBatchMixin, CreateView):
+    """Create a taste & inspection log entry for an owner's jar batch."""
+
+    model = InspectionLog
+    form_class = InspectionLogForm
+    template_name = "batches/inspection_form.html"
+
+    def dispatch(self, request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return self.handle_no_permission()
+        if request.user.role != self.required_role:
+            raise PermissionDenied(self.denied_message)
+        self.batch = get_object_or_404(
+            JarBatch.objects.select_related("ferment_type"),
+            pk=kwargs["batch_pk"],
+        )
+        if self.batch.user_id != request.user.id:
+            raise PermissionDenied(
+                "You can only log inspections for your own jar batches."
+            )
+        return super(RoleRequiredMixin, self).dispatch(request, *args, **kwargs)
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["batch"] = self.batch
+        return kwargs
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["batch"] = self.batch
+        return context
+
+    def form_valid(self, form):
+        form.instance.batch = self.batch
+        try:
+            with transaction.atomic():
+                response = super().form_valid(form)
+                completed_batch = _sync_batch_completion_from_inspection(
+                    form, self.object
+                )
+        except IntegrityError:
+            form.add_error(None, "Could not save this inspection log.")
+            return self.form_invalid(form)
+        suffix = " and marked batch Completed." if completed_batch else "."
+        messages.success(
+            self.request,
+            f"Inspection logged for '{self.batch.jar_id}'{suffix}",
+        )
+        return response
+
+    def form_invalid(self, form):
+        messages.error(
+            self.request,
+            "Could not save the inspection log. Please fix the highlighted errors.",
+        )
+        return super().form_invalid(form)
+
+    def get_success_url(self):
+        return reverse("batch_detail", kwargs={"pk": self.batch.pk})
+
+
+class InspectionUpdateView(FermenterBatchMixin, UpdateView):
+    """Owner-scoped update view for an existing taste & inspection log."""
+
+    model = InspectionLog
+    form_class = InspectionLogForm
+    template_name = "batches/inspection_form.html"
+    context_object_name = "inspection"
+
+    def get_queryset(self):
+        return InspectionLog.objects.select_related("batch", "batch__ferment_type")
+
+    def get_object(self, queryset=None):
+        obj = super().get_object(queryset=queryset)
+        if obj.batch.user_id != self.request.user.id:
+            raise PermissionDenied(
+                "You can only edit inspection logs for your own jar batches."
+            )
+        return obj
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["batch"] = self.object.batch
+        return kwargs
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["batch"] = self.object.batch
+        return context
+
+    def form_valid(self, form):
+        try:
+            with transaction.atomic():
+                response = super().form_valid(form)
+                completed_batch = _sync_batch_completion_from_inspection(
+                    form, self.object
+                )
+        except IntegrityError:
+            form.add_error(None, "Could not update this inspection log.")
+            return self.form_invalid(form)
+        suffix = " and marked batch Completed." if completed_batch else "."
+        messages.success(
+            self.request,
+            f"Inspection log for '{self.object.batch.jar_id}' updated{suffix}",
+        )
+        return response
+
+    def form_invalid(self, form):
+        messages.error(
+            self.request,
+            "Could not update the inspection log. Please fix the highlighted errors.",
+        )
+        return super().form_invalid(form)
+
+    def get_success_url(self):
+        return reverse("batch_detail", kwargs={"pk": self.object.batch_id})
+
+
+class InspectionDeleteView(FermenterBatchMixin, DeleteView):
+    """Owner-scoped confirmation and deletion view for an inspection log."""
+
+    model = InspectionLog
+    template_name = "batches/inspection_confirm_delete.html"
+    context_object_name = "inspection"
+
+    def get_queryset(self):
+        return InspectionLog.objects.select_related("batch", "batch__ferment_type")
+
+    def get_object(self, queryset=None):
+        obj = super().get_object(queryset=queryset)
+        if obj.batch.user_id != self.request.user.id:
+            raise PermissionDenied(
+                "You can only delete inspection logs for your own jar batches."
+            )
+        return obj
+
+    def get_success_url(self):
+        return reverse("batch_detail", kwargs={"pk": self.object.batch_id})
+
+    def form_valid(self, form):
+        batch_pk = self.object.batch_id
+        try:
+            with transaction.atomic():
+                response = super().form_valid(form)
+        except IntegrityError:
+            messages.error(self.request, "Could not delete this inspection log.")
+            return redirect("batch_detail", pk=batch_pk)
+        messages.success(self.request, "Inspection log has been deleted.")
+        return response
 
 
 class AdminReferenceMixin(RoleRequiredMixin):

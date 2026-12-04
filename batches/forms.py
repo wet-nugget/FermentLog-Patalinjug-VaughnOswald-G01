@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from accounts.forms import apply_control_classes
 
-from .models import FermentType, JarBatch, MaintenanceTask, RatioTemplate
+from .models import FermentType, InspectionLog, JarBatch, MaintenanceTask, RatioTemplate
 
 MAX_JAR_CAPACITY_ML = Decimal("100000.00")
 MAX_DURATION_DAYS = 3650
@@ -231,61 +231,6 @@ class RatioTemplateForm(forms.ModelForm):
     def _post_clean(self):
         if self.errors:
             return
-        super()._post_clean()
-
-
-class MaintenanceTaskForm(forms.ModelForm):
-    """Form for adding a custom maintenance task to an owner's jar batch."""
-
-    class Meta:
-        model = MaintenanceTask
-        fields = ("task_type", "scheduled_date", "notes")
-        widgets = {
-            "task_type": forms.TextInput(
-                attrs={"placeholder": "e.g. Burp CO2 & check brine level"}
-            ),
-            "scheduled_date": forms.DateInput(attrs={"type": "date"}),
-            "notes": forms.Textarea(
-                attrs={
-                    "rows": 3,
-                    "placeholder": "Optional reminder details or target check.",
-                }
-            ),
-        }
-
-    def __init__(self, *args, **kwargs):
-        self.batch = kwargs.pop("batch", None)
-        super().__init__(*args, **kwargs)
-        if self.batch is not None and not self.initial.get("scheduled_date"):
-            self.initial["scheduled_date"] = timezone.localdate()
-        self.fields["task_type"].label = "Task action"
-        self.fields["scheduled_date"].label = "Scheduled date"
-        apply_control_classes(self.fields)
-
-    def clean_task_type(self) -> str:
-        task_type = (self.cleaned_data.get("task_type") or "").strip()
-        if not task_type:
-            raise ValidationError("Enter a maintenance task description.")
-        return task_type
-
-    def clean_scheduled_date(self):
-        scheduled_date = self.cleaned_data.get("scheduled_date")
-        if (
-            scheduled_date
-            and self.batch is not None
-            and self.batch.start_date
-            and scheduled_date < self.batch.start_date
-        ):
-            raise ValidationError(
-                "Scheduled date cannot be earlier than the batch start date."
-            )
-        return scheduled_date
-
-    def _post_clean(self):
-        if self.errors:
-            return
-        if self.batch is not None:
-            self.instance.batch = self.batch
         super()._post_clean()
 
 
@@ -513,6 +458,73 @@ class MaintenanceTaskForm(forms.ModelForm):
                 "Scheduled date cannot be earlier than the batch start date."
             )
         return scheduled_date
+
+    def _post_clean(self):
+        if self.errors:
+            return
+        if self.batch is not None:
+            self.instance.batch = self.batch
+        super()._post_clean()
+
+
+class InspectionLogForm(forms.ModelForm):
+    """Owner-scoped form for recording pH, flavor, visual notes, and bottling data."""
+
+    complete_batch = forms.BooleanField(
+        required=False,
+        label="Mark parent batch Completed on this bottling date",
+        help_text="Requires a bottling date and updates the jar batch status to Completed (BR-09).",
+    )
+
+    class Meta:
+        model = InspectionLog
+        fields = (
+            "inspection_date",
+            "ph_reading",
+            "flavor_profile",
+            "visual_notes",
+            "bottling_date",
+            "is_final",
+        )
+        widgets = {
+            "inspection_date": forms.DateInput(attrs={"type": "date"}),
+            "ph_reading": forms.NumberInput(
+                attrs={
+                    "step": "0.01",
+                    "min": "0.00",
+                    "max": "14.00",
+                    "placeholder": "e.g. 3.85",
+                }
+            ),
+            "flavor_profile": forms.TextInput(
+                attrs={"placeholder": "e.g. Bright, tangy, crisp, mildly effervescent"}
+            ),
+            "visual_notes": forms.Textarea(
+                attrs={
+                    "rows": 3,
+                    "placeholder": "Describe brine clarity, bubble activity, pellicle, or aroma.",
+                }
+            ),
+            "bottling_date": forms.DateInput(attrs={"type": "date"}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        self.batch = kwargs.pop("batch", None)
+        super().__init__(*args, **kwargs)
+        for name, field in self.fields.items():
+            if name in {"is_final", "complete_batch"}:
+                field.widget.attrs["class"] = "form-check-input"
+            else:
+                apply_control_classes({name: field})
+
+    def clean(self):
+        cleaned_data = super().clean()
+        if cleaned_data.get("complete_batch") and not cleaned_data.get("bottling_date"):
+            self.add_error(
+                "bottling_date",
+                "Enter a bottling date to mark the parent batch Completed.",
+            )
+        return cleaned_data
 
     def _post_clean(self):
         if self.errors:
