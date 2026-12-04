@@ -507,3 +507,111 @@ class MaintenanceTask(models.Model):
 
     def __str__(self) -> str:
         return f"{self.batch.jar_id} · {self.task_type} ({self.scheduled_date})"
+
+
+class InspectionLog(models.Model):
+    """Periodic pH, flavor, visual inspection, and bottling record for a JarBatch."""
+
+    batch = models.ForeignKey(
+        JarBatch,
+        on_delete=models.CASCADE,
+        related_name="inspection_logs",
+    )
+    inspection_date = models.DateField(default=timezone.localdate)
+    ph_reading = models.DecimalField(
+        max_digits=4,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0.00")), MaxValueValidator(Decimal("14.00"))],
+        help_text="Optional pH meter/strip reading (0.00–14.00).",
+    )
+    flavor_profile = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="e.g. Bright, tangy, crisp, mildly effervescent",
+    )
+    visual_notes = models.TextField(
+        blank=True,
+        help_text="Brine clarity, bubble activity, pellicle health, or surface notes.",
+    )
+    bottling_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text="Required when marking this inspection as final / bottled.",
+    )
+    is_final = models.BooleanField(
+        default=False,
+        help_text="Check if this is the final tasting/bottling inspection.",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "inspection_logs"
+        ordering = ["-inspection_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(ph_reading__isnull=True)
+                    | (models.Q(ph_reading__gte=0) & models.Q(ph_reading__lte=14))
+                ),
+                name="inspection_ph_range",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        today = timezone.localdate()
+
+        self.flavor_profile = (self.flavor_profile or "").strip()
+        self.visual_notes = (self.visual_notes or "").strip()
+
+        if self.inspection_date:
+            if self.inspection_date > today:
+                errors["inspection_date"] = "Inspection date cannot be in the future."
+            elif (
+                self.batch_id
+                and self.batch.start_date
+                and self.inspection_date < self.batch.start_date
+            ):
+                errors["inspection_date"] = (
+                    "Inspection date cannot be earlier than the batch start date."
+                )
+
+        if self.ph_reading is not None and (
+            self.ph_reading < Decimal("0.00") or self.ph_reading > Decimal("14.00")
+        ):
+            errors["ph_reading"] = "pH reading must be between 0.00 and 14.00."
+
+        if self.bottling_date:
+            if self.bottling_date > today:
+                errors["bottling_date"] = "Bottling date cannot be in the future."
+            elif (
+                self.batch_id
+                and self.batch.start_date
+                and self.bottling_date < self.batch.start_date
+            ):
+                errors["bottling_date"] = (
+                    "Bottling date cannot be earlier than the batch start date."
+                )
+
+        if self.is_final and not self.bottling_date:
+            errors["bottling_date"] = (
+                "Bottling date is required when marking a final inspection."
+            )
+
+        if (
+            self.ph_reading is None
+            and not self.flavor_profile
+            and not self.visual_notes
+        ):
+            errors["__all__"] = (
+                "Record at least a pH reading, flavor profile, or visual observation."
+            )
+
+        if errors:
+            raise ValidationError(errors)
+
+    def __str__(self) -> str:
+        return f"{self.batch.jar_id} · Inspection ({self.inspection_date})"

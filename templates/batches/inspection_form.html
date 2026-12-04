@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+
+{% block title %}{% if inspection %}Edit Inspection{% else %}Log Inspection{% endif %} · {{ batch.jar_id }}{% endblock %}
+
+{% block content %}
+<section class="py-2 py-lg-4">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-4 mb-5">
+        <div>
+            <div class="eyebrow">Taste &amp; Inspection Log · {{ batch.jar_id }}</div>
+            <h1 class="display-title mt-3">{% if inspection %}Refine tasting<br>inspection.{% else %}Record taste &amp;<br>pH inspection.{% endif %}</h1>
+            <p class="text-secondary mt-3 mb-0">Log pH readings, flavor profile, visual notes, and optional bottling date for <strong>{{ batch.display_title }}</strong>.</p>
+        </div>
+        <a href="{% url 'batch_detail' batch.pk %}" class="btn btn-outline-theme rounded-pill px-4">Cancel &amp; return</a>
+    </div>
+
+    <div class="row justify-content-center">
+        <div class="col-lg-8">
+            <div class="soft-panel p-4 p-md-5">
+                <form method="post" novalidate>
+                    {% csrf_token %}
+                    {% if form.non_field_errors %}
+                        <div class="errorlist mb-3">{{ form.non_field_errors }}</div>
+                    {% endif %}
+                    <div class="row g-3">
+                        {% for field in form %}
+                            {% if field.name == 'is_final' or field.name == 'complete_batch' %}
+                                <div class="col-12">
+                                    <div class="form-check">
+                                        {{ field }}
+                                        <label class="form-check-label fw-semibold" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                                    </div>
+                                    {% if field.errors %}<div class="errorlist">{{ field.errors }}</div>{% endif %}
+                                    {% if field.help_text %}<div class="helptext mt-1">{{ field.help_text }}</div>{% endif %}
+                                </div>
+                            {% else %}
+                                <div class="{% if field.name == 'visual_notes' or field.name == 'flavor_profile' %}col-12{% else %}col-md-6{% endif %} form-field">
+                                    {{ field.label_tag }}
+                                    {{ field }}
+                                    {% if field.errors %}<div class="errorlist">{{ field.errors }}</div>{% endif %}
+                                    {% if field.help_text %}<div class="helptext mt-1">{{ field.help_text }}</div>{% endif %}
+                                </div>
+                            {% endif %}
+                        {% endfor %}
+                    </div>
+                    <div class="d-flex flex-wrap gap-2 mt-4">
+                        <button type="submit" class="btn btn-lime">{% if inspection %}Save changes{% else %}Save inspection{% endif %} <span aria-hidden="true">↗</span></button>
+                        <a href="{% url 'batch_detail' batch.pk %}" class="btn btn-outline-theme rounded-pill px-4">Cancel</a>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</section>
+{% endblock %}
