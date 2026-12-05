@@ -7,6 +7,7 @@ from .views import (
     BatchDetailView,
     BatchListView,
     BatchRegenerateTasksView,
+    BatchReportsView,
     BatchUpdateView,
     FermentTypeCreateView,
     FermentTypeUpdateView,
@@ -26,6 +27,7 @@ from .views import (
 urlpatterns = [
     path("", BatchListView.as_view(), name="batch_list"),
     path("new/", BatchCreateView.as_view(), name="batch_create"),
+    path("reports/", BatchReportsView.as_view(), name="batch_reports"),
     path("tasks/", MaintenanceTaskListView.as_view(), name="task_list"),
     path("tasks/<int:pk>/toggle/", MaintenanceTaskToggleView.as_view(), name="task_toggle"),
     path("tasks/<int:pk>/delete/", MaintenanceTaskDeleteView.as_view(), name="task_delete"),

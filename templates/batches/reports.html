@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+
+{% block title %}Batch Summary Reports{% endblock %}
+
+{% block content %}
+<section class="py-2 py-lg-4">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-4 mb-5">
+        <div>
+            <div class="eyebrow">Fermentation Analytics</div>
+            <h1 class="display-title mt-3">Batch outcomes &amp;<br>flavor trends.</h1>
+            <p class="text-secondary mt-3 mb-0">Summary statistics across your completed batches, average fermentation durations, pH logs, and taste profiles.</p>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{% url 'batch_list' %}" class="btn btn-outline-theme rounded-pill px-4">My batches</a>
+            <a href="{% url 'task_list' %}" class="btn btn-quiet">Maintenance tasks</a>
+        </div>
+    </div>
+
+    <div class="row g-3 mb-4">
+        <div class="col-6 col-md-3">
+            <div class="metric-card p-3 p-md-4 h-100">
+                <div class="small text-white-50">Completion rate</div>
+                <div class="metric-value mt-1">{{ completion_rate }}%</div>
+                <div class="small text-white-50">{{ completed_count }} of {{ total_batches }} batch{{ total_batches|pluralize:"es" }}</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="soft-panel p-3 p-md-4 h-100">
+                <div class="eyebrow">Avg duration</div>
+                <div class="metric-value mt-1">{% if avg_duration_days is not None %}{{ avg_duration_days }}d{% else %}—{% endif %}</div>
+                <div class="small text-secondary">start to completion</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="soft-panel p-3 p-md-4 h-100">
+                <div class="eyebrow">Average pH</div>
+                <div class="metric-value mt-1">{% if avg_ph is not None %}{{ avg_ph }}{% else %}—{% endif %}</div>
+                <div class="small text-secondary">{{ total_inspections }} inspection{{ total_inspections|pluralize }}</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="soft-panel p-3 p-md-4 h-100">
+                <div class="eyebrow">Task adherence</div>
+                <div class="metric-value mt-1">{{ task_completion_rate }}%</div>
+                <div class="small text-secondary">{{ completed_tasks_count }} / {{ total_tasks_count }} tasks done</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row g-4">
+        <div class="col-lg-7">
+            <div class="soft-panel p-4 p-md-5 h-100">
+                <div class="eyebrow">Category breakdown</div>
+                <h2 class="h3 mt-2 mb-3">Performance by ferment type</h2>
+                {% if category_breakdown %}
+                    <div class="table-responsive">
+                        <table class="table table-editorial align-middle mb-0">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Ferment type</th>
+                                    <th scope="col">Total</th>
+                                    <th scope="col">Completed</th>
+                                    <th scope="col">Avg duration</th>
+                                    <th scope="col">Avg pH</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for row in category_breakdown %}
+                                    <tr>
+                                        <td class="fw-semibold">{{ row.name }}</td>
+                                        <td>{{ row.total }}</td>
+                                        <td>{{ row.completed }}</td>
+                                        <td>{% if row.avg_duration is not None %}{{ row.avg_duration }} d{% else %}—{% endif %}</td>
+                                        <td>{% if row.avg_ph is not None %}{{ row.avg_ph }}{% else %}—{% endif %}</td>
+                                    </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                {% else %}
+                    <div class="culture-tile p-4 text-center">
+                        <p class="small text-secondary mb-3">Log your first jar batch to view per-category fermentation analytics.</p>
+                        <a href="{% url 'batch_create' %}" class="btn btn-lime btn-sm">+ Log first batch</a>
+                    </div>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="col-lg-5">
+            <div class="soft-panel p-4 p-md-5 h-100">
+                <div class="eyebrow">Sensory notes</div>
+                <h2 class="h3 mt-2 mb-3">Taste profile distribution</h2>
+                {% if flavor_distribution %}
+                    <div class="d-flex flex-column gap-3">
+                        {% for item in flavor_distribution %}
+                            <div class="culture-tile p-3">
+                                <div class="d-flex justify-content-between align-items-center mb-1">
+                                    <span class="fw-semibold">{{ item.label }}</span>
+                                    <span class="small text-secondary">{{ item.count }}× ({{ item.percent }}%)</span>
+                                </div>
+                                <div class="progress" style="height: 6px;">
+                                    <div class="progress-bar bg-success" role="progressbar" style="width: {{ item.percent }}%;" aria-valuenow="{{ item.percent }}" aria-valuemin="0" aria-valuemax="100"></div>
+                                </div>
+                            </div>
+                        {% endfor %}
+                    </div>
+                {% else %}
+                    <div class="culture-tile p-4 text-center">
+                        <p class="small text-secondary mb-0">No flavor profiles logged yet. Record taste inspections inside any jar batch.</p>
+                    </div>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+
+    <div class="soft-panel mt-4 p-4 p-md-5">
+        <div class="eyebrow">Finished vessels</div>
+        <h2 class="h3 mt-2 mb-3">Completed &amp; bottled batches</h2>
+        {% if recent_completed_batches %}
+            <div class="table-responsive">
+                <table class="table table-editorial align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th scope="col">Jar</th>
+                            <th scope="col">Category</th>
+                            <th scope="col">Started</th>
+                            <th scope="col">Completed</th>
+                            <th scope="col">Duration</th>
+                            <th scope="col">Latest pH</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for item in recent_completed_batches %}
+                            <tr>
+                                <td>
+                                    <a href="{% url 'batch_detail' item.batch.pk %}" class="fw-semibold text-decoration-none">{{ item.batch.jar_id }}</a>
+                                    <div class="small text-secondary">{{ item.batch.display_title }}</div>
+                                </td>
+                                <td>{{ item.batch.ferment_type.name }}</td>
+                                <td class="small">{{ item.batch.start_date|date:"M j, Y" }}</td>
+                                <td class="small">{{ item.batch.completion_date|date:"M j, Y"|default:"—" }}</td>
+                                <td>{% if item.duration_days is not None %}{{ item.duration_days }} days{% else %}—{% endif %}</td>
+                                <td>{% if item.latest_ph is not None %}pH {{ item.latest_ph }}{% else %}—{% endif %}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <div class="culture-tile p-4 text-center">
+                <p class="small text-secondary mb-0">No completed batches yet. Mark a jar batch Completed or log a final bottling inspection.</p>
+            </div>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

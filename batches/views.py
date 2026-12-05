@@ -1,10 +1,11 @@
+from collections import Counter
 from decimal import Decimal, InvalidOperation
 
 from django.contrib import messages
 from django.contrib.messages.views import SuccessMessageMixin
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Q
+from django.db.models import Avg, Count, Q
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
@@ -799,6 +800,186 @@ class InspectionDeleteView(FermenterBatchMixin, DeleteView):
             return redirect("batch_detail", pk=batch_pk)
         messages.success(self.request, "Inspection log has been deleted.")
         return response
+
+
+class BatchReportsView(FermenterBatchMixin, TemplateView):
+    """Owner-scoped summary report of batch completion, duration, pH, tasks, and flavor."""
+
+    template_name = "batches/reports.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        user = self.request.user
+        batches = list(
+            JarBatch.objects.select_related("ferment_type")
+            .filter(user=user)
+            .order_by("-completion_date", "-start_date")
+        )
+
+        total_batches = len(batches)
+        active_count = sum(
+            1
+            for b in batches
+            if not b.is_archived and b.status == JarBatch.Status.FERMENTING
+        )
+        cold_storage_count = sum(
+            1
+            for b in batches
+            if not b.is_archived and b.status == JarBatch.Status.COLD_STORAGE
+        )
+        completed_batches = [
+            b for b in batches if b.status == JarBatch.Status.COMPLETED
+        ]
+        completed_count = len(completed_batches)
+        archived_count = sum(1 for b in batches if b.is_archived)
+
+        completion_rate = (
+            round((completed_count / total_batches) * 100, 1)
+            if total_batches > 0
+            else 0.0
+        )
+
+        durations = [
+            (b.completion_date - b.start_date).days
+            for b in completed_batches
+            if b.completion_date is not None
+        ]
+        avg_duration_days = (
+            round(sum(durations) / len(durations), 1) if durations else None
+        )
+
+        inspections = list(
+            InspectionLog.objects.select_related("batch", "batch__ferment_type")
+            .filter(batch__user=user)
+            .order_by("-inspection_date", "-id")
+        )
+        ph_values = [log.ph_reading for log in inspections if log.ph_reading is not None]
+        avg_ph = (
+            round(sum(ph_values) / Decimal(len(ph_values)), 2)
+            if ph_values
+            else None
+        )
+
+        task_stats = MaintenanceTask.objects.filter(batch__user=user).aggregate(
+            total_tasks_count=Count("id"),
+            completed_tasks_count=Count(
+                "id", filter=Q(status=MaintenanceTask.Status.COMPLETED)
+            ),
+        )
+        total_tasks_count = task_stats["total_tasks_count"] or 0
+        completed_tasks_count = task_stats["completed_tasks_count"] or 0
+        task_completion_rate = (
+            round((completed_tasks_count / total_tasks_count) * 100, 1)
+            if total_tasks_count > 0
+            else 0.0
+        )
+
+        # Per-category summary breakdown
+        category_map = {}
+        for batch in batches:
+            ft_id = batch.ferment_type_id
+            entry = category_map.setdefault(
+                ft_id,
+                {
+                    "name": batch.ferment_type.name,
+                    "total": 0,
+                    "completed": 0,
+                    "durations": [],
+                    "ph_values": [],
+                },
+            )
+            entry["total"] += 1
+            if batch.status == JarBatch.Status.COMPLETED:
+                entry["completed"] += 1
+                if batch.completion_date is not None:
+                    entry["durations"].append(
+                        (batch.completion_date - batch.start_date).days
+                    )
+
+        latest_ph_by_batch = {}
+        for log in inspections:
+            if log.ph_reading is not None:
+                latest_ph_by_batch.setdefault(log.batch_id, log.ph_reading)
+                ft_id = log.batch.ferment_type_id
+                if ft_id in category_map:
+                    category_map[ft_id]["ph_values"].append(log.ph_reading)
+
+        category_breakdown = []
+        for entry in sorted(category_map.values(), key=lambda x: x["name"]):
+            d_list = entry["durations"]
+            p_list = entry["ph_values"]
+            category_breakdown.append(
+                {
+                    "name": entry["name"],
+                    "total": entry["total"],
+                    "completed": entry["completed"],
+                    "avg_duration": (
+                        round(sum(d_list) / len(d_list), 1) if d_list else None
+                    ),
+                    "avg_ph": (
+                        round(sum(p_list) / Decimal(len(p_list)), 2)
+                        if p_list
+                        else None
+                    ),
+                }
+            )
+
+        # Flavor profile distribution across inspection logs
+        flavor_counter = Counter()
+        for log in inspections:
+            if log.flavor_profile:
+                for token in log.flavor_profile.split(","):
+                    cleaned = token.strip().lower()
+                    if cleaned:
+                        flavor_counter[cleaned] += 1
+
+        total_flavor_mentions = sum(flavor_counter.values())
+        flavor_distribution = [
+            {
+                "label": label.title(),
+                "count": count,
+                "percent": (
+                    round((count / total_flavor_mentions) * 100, 1)
+                    if total_flavor_mentions > 0
+                    else 0.0
+                ),
+            }
+            for label, count in flavor_counter.most_common(8)
+        ]
+
+        recent_completed_batches = [
+            {
+                "batch": b,
+                "duration_days": (
+                    (b.completion_date - b.start_date).days
+                    if b.completion_date is not None
+                    else None
+                ),
+                "latest_ph": latest_ph_by_batch.get(b.pk),
+            }
+            for b in completed_batches[:8]
+        ]
+
+        context.update(
+            {
+                "total_batches": total_batches,
+                "active_count": active_count,
+                "cold_storage_count": cold_storage_count,
+                "completed_count": completed_count,
+                "archived_count": archived_count,
+                "completion_rate": completion_rate,
+                "avg_duration_days": avg_duration_days,
+                "avg_ph": avg_ph,
+                "total_inspections": len(inspections),
+                "total_tasks_count": total_tasks_count,
+                "completed_tasks_count": completed_tasks_count,
+                "task_completion_rate": task_completion_rate,
+                "category_breakdown": category_breakdown,
+                "flavor_distribution": flavor_distribution,
+                "recent_completed_batches": recent_completed_batches,
+            }
+        )
+        return context
 
 
 class AdminReferenceMixin(RoleRequiredMixin):
