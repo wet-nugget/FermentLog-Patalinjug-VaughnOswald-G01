@@ -8,7 +8,7 @@ from django.views.generic import RedirectView, TemplateView
 
 from accounts.models import CustomUser
 from accounts.views import get_role_dashboard_url
-from batches.models import FermentType, JarBatch, MaintenanceTask, RatioTemplate
+from batches.models import FermentType, InspectionLog, JarBatch, MaintenanceTask, RatioTemplate
 
 
 class RoleRequiredMixin(LoginRequiredMixin):
@@ -148,11 +148,15 @@ class AdminDashboardView(RoleRequiredMixin, TemplateView):
             active=Count("id", filter=Q(is_active=True)),
         )
         total_batch_count = JarBatch.objects.count()
+        total_task_count = MaintenanceTask.objects.count()
+        total_inspection_count = InspectionLog.objects.count()
 
         context.update(user_counts)
         context["ferment_type_count"] = ferment_type_counts["active"]
         context["ratio_template_count"] = ratio_template_counts["active"]
         context["total_batch_count"] = total_batch_count
+        context["total_task_count"] = total_task_count
+        context["total_inspection_count"] = total_inspection_count
         context["recent_users"] = CustomUser.objects.order_by("-date_joined")[:20]
         context["reference_categories"] = [
             {

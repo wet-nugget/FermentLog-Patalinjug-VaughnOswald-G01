@@ -277,11 +277,13 @@ class DashboardQueryEfficiencyAndMetricsTests(TestCase):
         )
 
         self.client.force_login(self.admin)
-        with self.assertNumQueries(7):
+        with self.assertNumQueries(9):
             response = self.client.get(reverse("admin_dashboard"))
         self.assertEqual(response.status_code, 200)
 
         self.assertEqual(response.context["total_batch_count"], 3)
+        self.assertEqual(response.context["total_task_count"], 0)
+        self.assertEqual(response.context["total_inspection_count"], 0)
         self.assertEqual(
             response.context["ferment_type_count"],
             FermentType.objects.filter(is_active=True).count(),

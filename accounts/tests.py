@@ -1,8 +1,10 @@
+import re
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from django.conf import settings
+from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -299,3 +301,84 @@ class ProfileTests(TestCase):
         self.assertEqual(profile_page.status_code, 200)
         self.assertNotContains(profile_page, xss_payload)
         self.assertContains(profile_page, "&lt;script&gt;alert(&#x27;bio&#x27;)&lt;/script&gt;")
+
+
+class PasswordChangeAndResetTests(TestCase):
+    """Authenticated password change and email token password reset workflows."""
+
+    def setUp(self):
+        self.old_password = "BrineBatch!2026"
+        self.new_password = "NewBrineStrong!2027"
+        self.user = CustomUser.objects.create_user(
+            username="pwkeeper",
+            email="pwkeeper@fermentlog.test",
+            password=self.old_password,
+            first_name="PW",
+            last_name="Keeper",
+            role=CustomUser.Role.FERMENTER,
+        )
+
+    def test_password_change_requires_login_and_updates_password(self):
+        url = reverse("password_change")
+        self.assertRedirects(self.client.get(url), f"{reverse('login')}?next={url}")
+
+        self.client.force_login(self.user)
+        bad_resp = self.client.post(
+            url,
+            {
+                "old_password": "WrongPassword!99",
+                "new_password1": self.new_password,
+                "new_password2": self.new_password,
+            },
+        )
+        self.assertEqual(bad_resp.status_code, 200)
+        self.assertTrue(bad_resp.context["form"].errors)
+
+        ok_resp = self.client.post(
+            url,
+            {
+                "old_password": self.old_password,
+                "new_password1": self.new_password,
+                "new_password2": self.new_password,
+            },
+        )
+        self.assertRedirects(ok_resp, reverse("profile"))
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.new_password))
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+    def test_password_reset_full_token_flow_and_login_with_new_password(self):
+        mail.outbox.clear()
+        reset_req = self.client.post(
+            reverse("password_reset"),
+            {"email": "pwkeeper@fermentlog.test"},
+        )
+        self.assertRedirects(reset_req, reverse("password_reset_done"))
+        self.assertEqual(len(mail.outbox), 1)
+
+        match = re.search(r"https?://[^/\s]+(/accounts/reset/[^\s]+)", mail.outbox[0].body)
+        self.assertIsNotNone(match)
+        confirm_path = match.group(1)
+
+        confirm_get = self.client.get(confirm_path, follow=True)
+        self.assertEqual(confirm_get.status_code, 200)
+        final_confirm_url = confirm_get.redirect_chain[-1][0]
+
+        confirm_post = self.client.post(
+            final_confirm_url,
+            {
+                "new_password1": self.new_password,
+                "new_password2": self.new_password,
+            },
+        )
+        self.assertRedirects(confirm_post, reverse("password_reset_complete"))
+
+        login_resp = self.client.post(
+            reverse("login"),
+            {"username": "pwkeeper", "password": self.new_password},
+        )
+        self.assertRedirects(
+            login_resp,
+            reverse("fermenter_dashboard"),
+            fetch_redirect_response=False,
+        )

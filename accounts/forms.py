@@ -1,7 +1,13 @@
 import re
 
 from django import forms
-from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
+from django.contrib.auth.forms import (
+    AuthenticationForm,
+    PasswordChangeForm,
+    PasswordResetForm,
+    SetPasswordForm,
+    UserCreationForm,
+)
 from django.core.exceptions import ValidationError
 
 from .models import CustomUser
@@ -150,3 +156,30 @@ class ProfileUpdateForm(forms.ModelForm):
 
     def clean_contact_number(self) -> str:
         return validate_contact_number(self.cleaned_data.get("contact_number"))
+
+
+class CustomPasswordChangeForm(PasswordChangeForm):
+    """Styled authenticated password change form."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        apply_control_classes(self.fields)
+
+
+class CustomPasswordResetForm(PasswordResetForm):
+    """Styled password reset request form."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["email"].widget.attrs.setdefault(
+            "placeholder", "Enter your account email address"
+        )
+        apply_control_classes(self.fields)
+
+
+class CustomSetPasswordForm(SetPasswordForm):
+    """Styled password reset confirmation form."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        apply_control_classes(self.fields)
