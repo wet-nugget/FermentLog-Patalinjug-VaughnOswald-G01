@@ -237,6 +237,18 @@ SECURE_SSL_REDIRECT = _env_bool("SECURE_SSL_REDIRECT", False)
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
 SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY", "")
 
+def _build_email_backend(env: Mapping[str, str]) -> str:
+    """Use explicit EMAIL_BACKEND, SMTP when EMAIL_HOST is set, or safe console fallback."""
+    explicit = env.get("EMAIL_BACKEND", "").strip()
+    if explicit:
+        return explicit
+    return (
+        "django.core.mail.backends.smtp.EmailBackend"
+        if env.get("EMAIL_HOST", "").strip()
+        else "django.core.mail.backends.console.EmailBackend"
+    )
+
+
 EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip()
 EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
 EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
@@ -245,9 +257,4 @@ EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS", True)
 DEFAULT_FROM_EMAIL = os.environ.get(
     "DEFAULT_FROM_EMAIL", "FermentLog <no-reply@fermentlog.app>"
 )
-EMAIL_BACKEND = os.environ.get(
-    "EMAIL_BACKEND",
-    "django.core.mail.backends.smtp.EmailBackend"
-    if EMAIL_HOST
-    else "django.core.mail.backends.console.EmailBackend",
-)
+EMAIL_BACKEND = _build_email_backend(os.environ)
