@@ -94,6 +94,7 @@ def _build_databases(env: Mapping[str, str], base_dir: Path) -> dict:
             "default": dj_database_url.parse(
                 database_url,
                 conn_max_age=600,
+                conn_health_checks=True,
                 ssl_require=is_postgres,
             )
         }

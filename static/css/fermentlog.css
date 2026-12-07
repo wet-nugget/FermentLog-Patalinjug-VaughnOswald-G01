@@ -17,6 +17,7 @@
     --danger-ink: #7f2923;
     --serif: Georgia, "Times New Roman", serif;
 }
+:root[data-theme="dark"],
 body[data-theme="dark"] {
     --bg: #141b17;
     --bg-soft: #1b2620;
@@ -45,6 +46,7 @@ body {
     font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
     transition: background .2s ease, color .2s ease;
 }
+:root[data-theme="dark"] body,
 body[data-theme="dark"] { color-scheme: dark; }
 main { flex: 1 0 auto; }
 .text-secondary { color: var(--muted) !important; }
@@ -60,14 +62,14 @@ a { color: inherit; }
 .navbar-brand { color: var(--ink); font-weight: 700; letter-spacing: -.055em; }
 .navbar-brand:hover { color: var(--ink); }
 .brand-mark {
-    display: inline-grid; place-items: center; width: 30px; height: 30px;
-    margin-right: .55rem; background: var(--lime); color: var(--lime-ink);
-    border-radius: 9px; font-size: .76rem; letter-spacing: -.08em; font-weight: 700;
+    display: block; width: 30px; height: 30px; flex-shrink: 0;
+    margin-right: .55rem; border-radius: 9px;
 }
 .site-nav .nav-link { color: var(--muted); font-size: .92rem; }
 .site-nav .nav-link:hover, .site-nav .nav-link.active { color: var(--ink); font-weight: 600; }
 .nav-identity { color: var(--muted); font-size: .82rem; }
 .site-nav .navbar-toggler { border-color: var(--line) !important; }
+:root[data-theme="dark"] .navbar-toggler-icon,
 body[data-theme="dark"] .navbar-toggler-icon { filter: invert(1); }
 .btn-lime {
     background: var(--lime); color: var(--lime-ink); border: 0;
@@ -101,6 +103,7 @@ body[data-theme="dark"] .navbar-toggler-icon { filter: invert(1); }
     color: #627756; font-size: .72rem; font-weight: 750;
     letter-spacing: .16em; text-transform: uppercase;
 }
+:root[data-theme="dark"] .eyebrow,
 body[data-theme="dark"] .eyebrow { color: #bad995; }
 .display-title {
     font-family: var(--serif); font-size: clamp(2.7rem, 6vw, 5.4rem);
@@ -126,6 +129,7 @@ form p { margin-bottom: 1rem; }
 form p label, .form-field label { display: block; margin-bottom: .45rem; font-weight: 650; font-size: .84rem; }
 .helptext, .helptext ul, .form-text { color: var(--muted); font-size: .78rem; }
 .errorlist { color: #a63e35; font-size: .84rem; padding-left: 1.15rem; margin-top: .35rem; margin-bottom: 0; }
+:root[data-theme="dark"] .errorlist,
 body[data-theme="dark"] .errorlist { color: #f6b8b2; }
 .message-alert { border: 0; border-radius: 13px; }
 .message-alert.alert-danger { background: var(--danger-bg); color: var(--danger-ink); }

@@ -393,6 +393,8 @@ class DeploymentReadinessTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "/static/css/fermentlog.css")
         self.assertContains(response, "/static/js/theme.js")
+        self.assertContains(response, "/static/images/fermentlog-icon.svg")
+        self.assertContains(response, "/static/images/fermentlog-icon.png")
 
     def test_collectstatic_collects_app_and_admin_assets(self):
         with TemporaryDirectory() as tmp_dir:
@@ -401,6 +403,8 @@ class DeploymentReadinessTests(SimpleTestCase):
                 collected_root = Path(tmp_dir)
                 self.assertTrue((collected_root / "css" / "fermentlog.css").is_file())
                 self.assertTrue((collected_root / "js" / "theme.js").is_file())
+                self.assertTrue((collected_root / "images" / "fermentlog-icon.svg").is_file())
+                self.assertTrue((collected_root / "images" / "fermentlog-icon.png").is_file())
                 self.assertTrue((collected_root / "admin" / "css" / "base.css").is_file())
 
     def test_build_script_uses_unix_lf_and_runs_seed_demo_data(self):
