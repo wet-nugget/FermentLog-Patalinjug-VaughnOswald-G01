@@ -15,6 +15,7 @@ from fermentlog.settings import (
     _build_allowed_hosts,
     _build_csrf_trusted_origins,
     _build_databases,
+    _build_email_backend,
 )
 from fermentlog.wsgi import application as wsgi_application
 
@@ -412,8 +413,11 @@ class DeploymentReadinessTests(SimpleTestCase):
         self.assertIn("seed_demo_data", content)
 
     def test_email_backend_defaults_safely_without_smtp_host(self):
-        if not settings.EMAIL_HOST:
-            self.assertEqual(
-                settings.EMAIL_BACKEND,
-                "django.core.mail.backends.console.EmailBackend",
-            )
+        self.assertEqual(
+            _build_email_backend({}),
+            "django.core.mail.backends.console.EmailBackend",
+        )
+        self.assertEqual(
+            _build_email_backend({"EMAIL_HOST": "smtp.example.com"}),
+            "django.core.mail.backends.smtp.EmailBackend",
+        )
