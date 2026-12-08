@@ -351,6 +351,7 @@ class DeploymentReadinessTests(SimpleTestCase):
             "django.db.backends.postgresql",
         )
         self.assertEqual(pg_config["default"]["HOST"], "db.example.supabase.co")
+        self.assertTrue(pg_config["default"]["CONN_HEALTH_CHECKS"])
         self.assertEqual(pg_config["default"]["OPTIONS"]["sslmode"], "require")
 
         sqlite_override = _build_databases(
@@ -393,8 +394,14 @@ class DeploymentReadinessTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "/static/css/fermentlog.css")
         self.assertContains(response, "/static/js/theme.js")
+        self.assertContains(response, "/static/js/navigation.js")
         self.assertContains(response, "/static/images/fermentlog-icon.svg")
         self.assertContains(response, "/static/images/fermentlog-icon.png")
+        self.assertContains(response, "navProgressBar")
+        self.assertContains(response, "skel-dashboard")
+        self.assertContains(response, "skel-list")
+        self.assertContains(response, "skel-detail")
+        self.assertContains(response, "skip-link")
 
     def test_collectstatic_collects_app_and_admin_assets(self):
         with TemporaryDirectory() as tmp_dir:
@@ -403,8 +410,11 @@ class DeploymentReadinessTests(SimpleTestCase):
                 collected_root = Path(tmp_dir)
                 self.assertTrue((collected_root / "css" / "fermentlog.css").is_file())
                 self.assertTrue((collected_root / "js" / "theme.js").is_file())
+                self.assertTrue((collected_root / "js" / "navigation.js").is_file())
                 self.assertTrue((collected_root / "images" / "fermentlog-icon.svg").is_file())
-                self.assertTrue((collected_root / "images" / "fermentlog-icon.png").is_file())
+                png_path = collected_root / "images" / "fermentlog-icon.png"
+                self.assertTrue(png_path.is_file())
+                self.assertLess(png_path.stat().st_size, 100_000)
                 self.assertTrue((collected_root / "admin" / "css" / "base.css").is_file())
 
     def test_build_script_uses_unix_lf_and_runs_seed_demo_data(self):

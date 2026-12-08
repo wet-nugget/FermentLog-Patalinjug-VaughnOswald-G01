@@ -95,9 +95,14 @@
                         <div>
                             <div class="d-flex justify-content-between align-items-start gap-2 mb-3">
                                 <span class="badge rounded-pill profile-role">{{ batch.jar_id }}</span>
-                                <span class="badge rounded-pill {% if batch.status == 'FERMENTING' %}text-bg-light{% elif batch.status == 'COLD STORAGE' %}profile-role{% else %}btn-lime{% endif %}">
-                                    {{ batch.get_status_display }}
-                                </span>
+                                <div class="d-flex align-items-center gap-1">
+                                    {% if batch.is_ready_for_transition %}
+                                        <span class="badge rounded-pill btn-lime">Ready</span>
+                                    {% endif %}
+                                    <span class="badge rounded-pill {% if batch.status == 'FERMENTING' %}text-bg-light{% elif batch.status == 'COLD STORAGE' %}profile-role{% else %}btn-lime{% endif %}">
+                                        {{ batch.get_status_display }}
+                                    </span>
+                                </div>
                             </div>
                             <h2 class="h4 mb-1">{{ batch.display_title }}</h2>
                             <div class="small text-secondary mb-3">{{ batch.ferment_type.name }} · {{ batch.jar_capacity }} mL · {{ batch.vessel_material }}</div>
@@ -107,8 +112,8 @@
                                     <span class="text-secondary">Fermentation age</span>
                                     <span class="fw-semibold">Day {{ batch.elapsed_days }} of {{ batch.target_duration_days }}</span>
                                 </div>
-                                <div class="progress" style="height: 6px; background: var(--line);">
-                                    <div class="progress-bar" role="progressbar" style="width: {{ batch.progress_percent }}%; background: var(--lime-ink);" aria-valuenow="{{ batch.progress_percent }}" aria-valuemin="0" aria-valuemax="100"></div>
+                                <div class="batch-progress" role="progressbar" aria-valuenow="{{ batch.progress_percent }}" aria-valuemin="0" aria-valuemax="100">
+                                    <div class="batch-progress-fill" style="width: {{ batch.progress_percent }}%;"></div>
                                 </div>
                                 <div class="d-flex justify-content-between small text-secondary mt-2">
                                     <span>Started {{ batch.start_date|date:"M j, Y" }}</span>

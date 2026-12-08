@@ -114,12 +114,20 @@
                             <div>
                                 <div class="d-flex justify-content-between align-items-center mb-2">
                                     <span class="badge rounded-pill profile-role">{{ batch.jar_id }}</span>
-                                    <span class="small text-secondary">{{ batch.get_status_display }}</span>
+                                    <div class="d-flex align-items-center gap-1">
+                                        {% if batch.is_ready_for_transition %}
+                                            <span class="badge rounded-pill btn-lime">Ready</span>
+                                        {% endif %}
+                                        <span class="small text-secondary">{{ batch.get_status_display }}</span>
+                                    </div>
                                 </div>
                                 <div class="fw-semibold">{{ batch.display_title }}</div>
                                 <div class="small text-secondary">{{ batch.ferment_type.name }} · {{ batch.jar_capacity }} mL</div>
-                                <div class="small text-secondary mt-2">
+                                <div class="small text-secondary mt-2 mb-1">
                                     Day {{ batch.elapsed_days }} of {{ batch.target_duration_days }} ({{ batch.progress_percent }}%)
+                                </div>
+                                <div class="batch-progress" role="progressbar" aria-valuenow="{{ batch.progress_percent }}" aria-valuemin="0" aria-valuemax="100">
+                                    <div class="batch-progress-fill" style="width: {{ batch.progress_percent }}%;"></div>
                                 </div>
                             </div>
                             <div class="mt-3">
