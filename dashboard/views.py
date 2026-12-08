@@ -179,3 +179,19 @@ class AdminDashboardView(RoleRequiredMixin, TemplateView):
             },
         ]
         return context
+
+
+class GuideView(TemplateView):
+    """Public orientation, workflow walkthrough, and fermentation quick-reference guide."""
+
+    template_name = "dashboard/guide.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["standard_cultures"] = FermentType.objects.prefetch_related(
+            Prefetch(
+                "ratio_templates",
+                queryset=RatioTemplate.objects.filter(is_active=True),
+            )
+        ).filter(is_active=True)
+        return context

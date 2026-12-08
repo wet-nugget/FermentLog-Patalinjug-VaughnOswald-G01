@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+
+{% block title %}FermentLog Guide{% endblock %}
+
+{% block content %}
+<section class="py-2 py-lg-4">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-4 mb-5">
+        <div>
+            <div class="eyebrow">About &amp; Quick-Start Guide</div>
+            <h1 class="display-title mt-3">Small-batch fermentation,<br>kept in rhythm.</h1>
+            <p class="text-secondary mt-3 mb-0" style="max-width: 680px;">
+                FermentLog replaces scattered paper notes and whiteboards with one workspace for calculating brine &amp; sugar ratios, tracking active jars, following auto-scheduled burping/care tasks, logging pH &amp; tasting notes, and reviewing completed batch outcomes.
+            </p>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            {% if user.is_authenticated %}
+                {% if user.is_administrator %}
+                    <a href="{% url 'admin_dashboard' %}" class="btn btn-lime rounded-pill px-4">Open Admin Console <span aria-hidden="true">↗</span></a>
+                    <a href="{% url 'reference_library' %}" class="btn btn-outline-theme rounded-pill px-4">Culture Library</a>
+                {% else %}
+                    <a href="{% url 'fermenter_dashboard' %}" class="btn btn-lime rounded-pill px-4">Open Fermenter Station <span aria-hidden="true">↗</span></a>
+                    <a href="{% url 'ratio_calculator' %}" class="btn btn-outline-theme rounded-pill px-4">Ratio Calculator</a>
+                    <a href="{% url 'batch_create' %}" class="btn btn-outline-theme rounded-pill px-4">+ Log New Batch</a>
+                {% endif %}
+            {% else %}
+                <a href="{% url 'signup' %}" class="btn btn-lime rounded-pill px-4">Create account <span aria-hidden="true">↗</span></a>
+                <a href="{% url 'login' %}" class="btn btn-outline-theme rounded-pill px-4">Sign in</a>
+            {% endif %}
+        </div>
+    </div>
+
+    <div class="soft-panel p-4 p-md-5 mb-4">
+        <div class="eyebrow">5-Step Workflow</div>
+        <h2 class="h3 mt-2 mb-4">From empty jar to bottled batch</h2>
+        <div class="row g-3">
+            <div class="col-md-6 col-lg-4">
+                <div class="culture-tile p-4 h-100">
+                    <div class="eyebrow mb-2">01 · Ratio Calculator</div>
+                    <h3 class="h5 mb-2">Dial in salt &amp; sugar</h3>
+                    <p class="small text-secondary mb-0">Enter your jar capacity (mL), headspace allowance (default 15%), optional produce weight, and salt or sugar % to get exact gram targets—then launch a pre-filled batch in one click.</p>
+                </div>
+            </div>
+            <div class="col-md-6 col-lg-4">
+                <div class="culture-tile p-4 h-100">
+                    <div class="eyebrow mb-2">02 · Batch &amp; Jar Logger</div>
+                    <h3 class="h5 mb-2">Log your vessel</h3>
+                    <p class="small text-secondary mb-0">Assign a unique Jar ID (e.g. JAR-01), choose a standard ferment category and vessel material, set start date and target days, and record produce or spice notes.</p>
+                </div>
+            </div>
+            <div class="col-md-6 col-lg-4">
+                <div class="culture-tile p-4 h-100">
+                    <div class="eyebrow mb-2">03 · Maintenance Scheduler</div>
+                    <h3 class="h5 mb-2">Never miss a burp</h3>
+                    <p class="small text-secondary mb-0">FermentLog auto-generates recurring CO₂ burping, SCOBY health checks, and maturity evaluations from your start date, surfacing overdue and due-today alerts on Fermenter Station.</p>
+                </div>
+            </div>
+            <div class="col-md-6 col-lg-6">
+                <div class="culture-tile p-4 h-100">
+                    <div class="eyebrow mb-2">04 · Taste &amp; Inspection Log</div>
+                    <h3 class="h5 mb-2">Track pH &amp; flavor</h3>
+                    <p class="small text-secondary mb-0">Record pH meter/strip readings (0.00–14.00), flavor descriptors, visual clarity notes, and bottling dates—optionally marking the parent batch Completed when you bottle.</p>
+                </div>
+            </div>
+            <div class="col-md-6 col-lg-6">
+                <div class="culture-tile p-4 h-100">
+                    <div class="eyebrow mb-2">05 · Summary Reports</div>
+                    <h3 class="h5 mb-2">Compare outcomes</h3>
+                    <p class="small text-secondary mb-0">View your personal completion rate, average fermentation duration, average pH across logs, task adherence, per-category breakdown, and most common taste profiles.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row g-4 mb-4">
+        <div class="col-lg-6">
+            <div class="soft-panel p-4 p-md-5 h-100">
+                <div class="eyebrow">Role 01</div>
+                <h2 class="h3 mt-2 mb-3">Home Fermenter (FERMENTER)</h2>
+                <ul class="small text-secondary ps-3 mb-0">
+                    <li class="mb-2">Use the interactive <strong>Recipe &amp; Ratio Calculator</strong> to compute headspace and brine weights.</li>
+                    <li class="mb-2">Create, search, filter, archive, and manage your private <strong>Jar Batches</strong> (strictly isolated from other users).</li>
+                    <li class="mb-2">Complete auto-scheduled or custom <strong>Maintenance Tasks</strong> and view daily alerts on Fermenter Station.</li>
+                    <li class="mb-2">Record <strong>Taste &amp; pH Inspections</strong> and view <strong>Batch Summary Reports</strong>.</li>
+                    <li>Manage your own profile, avatar, and password via <strong>My Profile</strong>.</li>
+                </ul>
+            </div>
+        </div>
+        <div class="col-lg-6">
+            <div class="soft-panel p-4 p-md-5 h-100">
+                <div class="eyebrow">Role 02</div>
+                <h2 class="h3 mt-2 mb-3">Administrator (ADMIN)</h2>
+                <ul class="small text-secondary ps-3 mb-0">
+                    <li class="mb-2">Monitor system-wide user counts, categories, ratio presets, batches, tasks, and inspections on the <strong>Admin Console</strong>.</li>
+                    <li class="mb-2">Create, edit, and activate/retire standard <strong>Ferment Categories</strong> (`FermentType`) in the <strong>Culture Library</strong>.</li>
+                    <li class="mb-2">Maintain standard salt &amp; sugar <strong>Ratio Templates</strong> (`RatioTemplate`) used across the calculator and batch logger.</li>
+                    <li>Protected by server-side RBAC so standard reference data cannot be modified by unauthorized accounts.</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <div class="soft-panel p-4 p-md-5 mb-4">
+        <div class="eyebrow">Fermentation Cheat Sheet</div>
+        <h2 class="h3 mt-2 mb-4">Quick-reference brine, pH &amp; lifecycle rules</h2>
+        <div class="row g-3">
+            <div class="col-md-6 col-lg-3">
+                <div class="metric-card p-3 p-md-4 h-100">
+                    <div class="small text-white-50">Headspace allowance</div>
+                    <div class="metric-value mt-1">15%</div>
+                    <div class="small text-white-50 mt-1">Recommended expansion space for CO₂ bubbles and fermentation weights.</div>
+                </div>
+            </div>
+            <div class="col-md-6 col-lg-3">
+                <div class="culture-tile p-3 p-md-4 h-100">
+                    <div class="eyebrow">Lacto-ferments</div>
+                    <div class="metric-value mt-1">2–3.5%</div>
+                    <div class="small text-secondary mt-1">Typical sea salt ratio for sauerkraut, kimchi, and fermented chili mash.</div>
+                </div>
+            </div>
+            <div class="col-md-6 col-lg-3">
+                <div class="culture-tile p-3 p-md-4 h-100">
+                    <div class="eyebrow">Kombucha F1</div>
+                    <div class="metric-value mt-1">6–10%</div>
+                    <div class="small text-secondary mt-1">Typical cane sugar ratio paired with starter tea and a healthy SCOBY.</div>
+                </div>
+            </div>
+            <div class="col-md-6 col-lg-3">
+                <div class="culture-tile p-3 p-md-4 h-100">
+                    <div class="eyebrow">Safe finished pH</div>
+                    <div class="metric-value mt-1">&lt; 4.6</div>
+                    <div class="small text-secondary mt-1">Most finished lacto-ferments and kombucha sit around pH 3.0–4.2.</div>
+                </div>
+            </div>
+        </div>
+        <div class="culture-tile p-3 mt-3 small text-secondary">
+            <strong>Batch Lifecycle:</strong> New jars start in <strong>Fermenting</strong> (active room-temp fermentation) → move to <strong>Cold Storage</strong> once tangy/mature to slow activity → mark <strong>Completed</strong> with a final completion/bottling date once bottled or finished.
+        </div>
+    </div>
+
+    <div class="soft-panel p-4 p-md-5">
+        <div class="eyebrow">Standard Culture Baselines</div>
+        <h2 class="h3 mt-2 mb-4">Seeded fermentation categories in FermentLog</h2>
+        <div class="row g-3">
+            {% for culture in standard_cultures %}
+                <div class="col-sm-6 col-lg-3">
+                    <div class="culture-tile p-3 h-100">
+                        <div class="fw-semibold mb-1">{{ culture.name }}</div>
+                        {% with tpl=culture.ratio_templates.all.0 %}
+                            <div class="small text-secondary mb-2">{% if tpl %}{{ tpl.ratio_summary }} · {{ tpl.default_duration_days }}d{% else %}Custom ratios{% endif %}</div>
+                        {% endwith %}
+                        <div class="small text-secondary">{{ culture.default_cadence|default:"Standard fermentation" }}</div>
+                        <div class="small text-secondary">{{ culture.recommended_vessel|default:"Glass jar" }}</div>
+                    </div>
+                </div>
+            {% empty %}
+                <div class="col-12">
+                    <p class="small text-secondary mb-0">No active reference categories available yet.</p>
+                </div>
+            {% endfor %}
+        </div>
+    </div>
+</section>
+{% endblock %}

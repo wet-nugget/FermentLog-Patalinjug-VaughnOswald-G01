@@ -435,3 +435,45 @@ class DeploymentReadinessTests(SimpleTestCase):
             _build_email_backend({"EMAIL_HOST": "smtp.example.com"}),
             "django.core.mail.backends.smtp.EmailBackend",
         )
+
+
+class GuidePageTests(TestCase):
+    """Verify public /guide/ page accessibility, seeded baselines, and role-aware CTAs."""
+
+    def setUp(self):
+        self.fermenter = CustomUser.objects.create_user(
+            username="guide_fermenter",
+            email="guide_fermenter@fermentlog.test",
+            password="BrineBatch!2026",
+            first_name="Guide",
+            last_name="Fermenter",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.admin = CustomUser.objects.create_user(
+            username="guide_admin",
+            email="guide_admin@fermentlog.test",
+            password="BrineBatch!2026",
+            first_name="Guide",
+            last_name="Admin",
+            role=CustomUser.Role.ADMIN,
+        )
+
+    def test_guide_page_renders_for_anonymous_fermenter_and_admin(self):
+        anon_resp = self.client.get(reverse("guide"))
+        self.assertEqual(anon_resp.status_code, 200)
+        self.assertContains(anon_resp, "5-Step Workflow")
+        self.assertContains(anon_resp, "Sauerkraut")
+        self.assertContains(anon_resp, "Kombucha")
+        self.assertContains(anon_resp, "Create account")
+
+        self.client.force_login(self.fermenter)
+        ferm_resp = self.client.get(reverse("guide"))
+        self.assertEqual(ferm_resp.status_code, 200)
+        self.assertContains(ferm_resp, "Open Fermenter Station")
+        self.assertContains(ferm_resp, "Ratio Calculator")
+
+        self.client.force_login(self.admin)
+        admin_resp = self.client.get(reverse("guide"))
+        self.assertEqual(admin_resp.status_code, 200)
+        self.assertContains(admin_resp, "Open Admin Console")
+        self.assertContains(admin_resp, "Culture Library")
