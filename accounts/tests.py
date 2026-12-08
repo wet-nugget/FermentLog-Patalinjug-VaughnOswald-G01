@@ -184,6 +184,11 @@ class AuthenticationTests(TestCase):
 
     def test_logout_requires_post_and_get_keeps_session_active(self):
         self.client.force_login(self.fermenter)
+        dash = self.client.get(reverse("fermenter_dashboard"))
+        self.assertEqual(dash.status_code, 200)
+        self.assertContains(dash, 'id="logoutConfirmModal"')
+        self.assertContains(dash, f'action="{reverse("logout")}"')
+
         get_logout = self.client.get(reverse("logout"))
         self.assertEqual(get_logout.status_code, 405)
         self.assertIn("_auth_user_id", self.client.session)

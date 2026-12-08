@@ -403,6 +403,37 @@ class BatchArchiveToggleView(FermenterBatchMixin, View):
         return redirect("batch_detail", pk=batch.pk)
 
 
+class BatchMoveColdStorageView(FermenterBatchMixin, View):
+    """POST-only quick action transitioning a FERMENTING jar batch to COLD STORAGE."""
+
+    def post(self, request, pk):
+        try:
+            with transaction.atomic():
+                batch = get_object_or_404(JarBatch, pk=pk)
+                if batch.user_id != request.user.id:
+                    raise PermissionDenied(
+                        "You can only update status for your own jar batches."
+                    )
+                if batch.status != JarBatch.Status.FERMENTING:
+                    messages.info(
+                        request,
+                        f"Batch '{batch.jar_id}' is already in {batch.get_status_display()}.",
+                    )
+                    return redirect("batch_detail", pk=batch.pk)
+                batch.status = JarBatch.Status.COLD_STORAGE
+                batch.completion_date = None
+                batch.full_clean()
+                batch.save(update_fields=["status", "completion_date", "updated_at"])
+        except IntegrityError:
+            messages.error(
+                request,
+                "Could not move this batch to Cold Storage. Please try again.",
+            )
+            return redirect("batch_detail", pk=pk)
+        messages.success(request, f"Moved '{batch.jar_id}' to Cold Storage.")
+        return redirect("batch_detail", pk=batch.pk)
+
+
 class BatchDeleteView(OwnerBatchMixin, DeleteView):
     """Owner-scoped confirmation and deletion view for a jar batch."""
 
