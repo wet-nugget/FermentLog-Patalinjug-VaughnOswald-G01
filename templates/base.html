@@ -57,6 +57,7 @@
                             <a data-prefetch class="nav-link {% if request.resolver_match.url_name == 'ratio_calculator' %}active{% endif %}" href="{% url 'ratio_calculator' %}">Ratio Calculator</a>
                         {% endif %}
                         <a data-prefetch class="nav-link {% if request.resolver_match.url_name == 'profile' %}active{% endif %}" href="{% url 'profile' %}">My profile</a>
+                        <a data-prefetch class="nav-link {% if request.resolver_match.url_name == 'guide' %}active{% endif %}" href="{% url 'guide' %}">Guide</a>
                         <span class="badge rounded-pill profile-role d-none d-lg-inline-flex">{% if user.is_administrator %}Admin{% else %}Fermenter{% endif %}</span>
                         <span class="nav-identity d-none d-lg-inline">/ {{ user.username }}</span>
                         <form method="post" action="{% url 'logout' %}" class="m-0">
@@ -64,6 +65,7 @@
                             <button type="submit" class="btn btn-quiet">Sign out</button>
                         </form>
                     {% else %}
+                        <a data-prefetch class="nav-link {% if request.resolver_match.url_name == 'guide' %}active{% endif %}" href="{% url 'guide' %}">Guide</a>
                         <a class="nav-link {% if request.resolver_match.url_name == 'login' %}active{% endif %}" href="{% url 'login' %}">Sign in</a>
                         <a class="btn btn-lime btn-sm px-3" href="{% url 'signup' %}">Create account <span aria-hidden="true">↗</span></a>
                     {% endif %}
