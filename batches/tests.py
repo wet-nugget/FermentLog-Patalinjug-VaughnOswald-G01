@@ -1626,3 +1626,43 @@ class BatchReportsTests(TestCase):
         self.assertContains(resp, "Crisp")
         self.assertNotContains(resp, "Secret Other Flavor")
         self.assertNotContains(resp, "OTHER-99")
+
+    def test_move_to_cold_storage_quick_action_and_security(self):
+        today = timezone.localdate()
+        batch = JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=self.sauerkraut,
+            jar_id="COLD-01",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=today - timedelta(days=5),
+            target_duration_days=14,
+            status=JarBatch.Status.FERMENTING,
+            salt_ratio=Decimal("2.20"),
+        )
+        url = reverse("batch_move_cold_storage", kwargs={"pk": batch.pk})
+
+        # Anonymous redirected
+        self.assertRedirects(self.client.post(url), f"{reverse('login')}?next={url}")
+
+        # Admin and another user blocked (403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.post(url).status_code, 403)
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.post(url).status_code, 403)
+
+        # Owner GET returns 405; POST moves to COLD STORAGE
+        self.client.force_login(self.owner)
+        self.assertEqual(self.client.get(url).status_code, 405)
+        resp = self.client.post(url)
+        self.assertRedirects(resp, reverse("batch_detail", kwargs={"pk": batch.pk}))
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, JarBatch.Status.COLD_STORAGE)
+
+        # Completed batch is not reverted
+        batch.status = JarBatch.Status.COMPLETED
+        batch.completion_date = today
+        batch.save()
+        self.client.post(url)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, JarBatch.Status.COMPLETED)

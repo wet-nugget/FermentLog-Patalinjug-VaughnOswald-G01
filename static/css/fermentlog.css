@@ -253,6 +253,15 @@ body[data-theme="dark"] .batch-progress-fill {
     border: 2px solid currentColor; border-right-color: transparent;
     animation: btn-spin .7s linear infinite;
 }
+.modal-editorial {
+    background: var(--panel); color: var(--ink);
+    border: 1px solid var(--line); border-radius: 20px;
+    box-shadow: 0 24px 64px var(--soft-shadow);
+}
+:root[data-theme="dark"] .btn-close,
+body[data-theme="dark"] .btn-close {
+    filter: invert(1) grayscale(100%);
+}
 @keyframes btn-spin {
     to { transform: rotate(360deg); }
 }

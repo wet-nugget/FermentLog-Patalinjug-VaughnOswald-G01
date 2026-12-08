@@ -23,6 +23,12 @@
         </div>
         <div class="d-flex flex-wrap gap-2">
             <a href="{% url 'batch_edit' batch.pk %}" class="btn btn-lime">Edit batch <span aria-hidden="true">↗</span></a>
+            {% if batch.status == 'FERMENTING' %}
+                <form method="post" action="{% url 'batch_move_cold_storage' batch.pk %}" class="m-0">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-outline-theme rounded-pill px-4">Move to Cold Storage</button>
+                </form>
+            {% endif %}
             <form method="post" action="{% url 'batch_archive_toggle' batch.pk %}" class="m-0">
                 {% csrf_token %}
                 <button type="submit" class="btn btn-outline-theme rounded-pill px-4">
