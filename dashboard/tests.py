@@ -477,3 +477,25 @@ class GuidePageTests(TestCase):
         self.assertEqual(admin_resp.status_code, 200)
         self.assertContains(admin_resp, "Open Admin Console")
         self.assertContains(admin_resp, "Culture Library")
+
+    def test_fermenter_dashboard_onboarding_banner_shows_only_at_zero_batches(self):
+        self.client.force_login(self.fermenter)
+        empty_resp = self.client.get(reverse("fermenter_dashboard"))
+        self.assertEqual(empty_resp.status_code, 200)
+        self.assertContains(empty_resp, "Start your first fermentation in 3 steps")
+
+        sauerkraut = FermentType.objects.get(name="Sauerkraut")
+        JarBatch.objects.create(
+            user=self.fermenter,
+            ferment_type=sauerkraut,
+            jar_id="GUIDE-01",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=timezone.localdate(),
+            target_duration_days=14,
+            status=JarBatch.Status.FERMENTING,
+            salt_ratio=Decimal("2.20"),
+        )
+        non_empty_resp = self.client.get(reverse("fermenter_dashboard"))
+        self.assertEqual(non_empty_resp.status_code, 200)
+        self.assertNotContains(non_empty_resp, "Start your first fermentation in 3 steps")

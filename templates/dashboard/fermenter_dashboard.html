@@ -40,6 +40,51 @@
         </div>
     </div>
 
+    {% if active_batch_count == 0 and cold_storage_count == 0 and completed_batch_count == 0 %}
+        <div class="soft-panel mt-4 p-4 p-md-5">
+            <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-2 mb-4">
+                <div>
+                    <div class="eyebrow">Welcome to FermentLog · Quick Start</div>
+                    <h2 class="h3 mt-2 mb-1">Start your first fermentation in 3 steps</h2>
+                    <p class="text-secondary mb-0">New here? Follow this quick workflow to calculate ratios, log your first jar, and view your schedule.</p>
+                </div>
+                <a href="{% url 'guide' %}" class="btn btn-outline-theme rounded-pill px-4">Read full guide ↗</a>
+            </div>
+            <div class="row g-3">
+                <div class="col-md-4">
+                    <div class="culture-tile p-3 h-100 d-flex flex-column justify-content-between">
+                        <div>
+                            <div class="eyebrow mb-1">Step 01</div>
+                            <div class="fw-semibold mb-1">Dial in your brine</div>
+                            <p class="small text-secondary mb-3">Compute headspace volume and exact salt or sugar gram weights.</p>
+                        </div>
+                        <a href="{% url 'ratio_calculator' %}" class="small fw-semibold text-decoration-none">Open Ratio Calculator ↗</a>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="culture-tile p-3 h-100 d-flex flex-column justify-content-between">
+                        <div>
+                            <div class="eyebrow mb-1">Step 02</div>
+                            <div class="fw-semibold mb-1">Log your first jar</div>
+                            <p class="small text-secondary mb-3">Save vessel size, start date, and auto-generate daily burp reminders.</p>
+                        </div>
+                        <a href="{% url 'batch_create' %}" class="small fw-semibold text-decoration-none">Log new batch ↗</a>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="culture-tile p-3 h-100 d-flex flex-column justify-content-between">
+                        <div>
+                            <div class="eyebrow mb-1">Step 03</div>
+                            <div class="fw-semibold mb-1">Learn the basics</div>
+                            <p class="small text-secondary mb-3">Check safe pH targets, brine ranges, and batch lifecycle rules.</p>
+                        </div>
+                        <a href="{% url 'guide' %}" class="small fw-semibold text-decoration-none">View FermentLog Guide ↗</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+    {% endif %}
+
     <div class="soft-panel mt-4 p-4 p-md-5">
         <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-2 mb-4">
             <div>
