@@ -1,6 +1,14 @@
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.contrib.auth.views import LoginView, LogoutView
+from django.contrib.auth.views import (
+    LoginView,
+    LogoutView,
+    PasswordChangeView,
+    PasswordResetCompleteView,
+    PasswordResetConfirmView,
+    PasswordResetDoneView,
+    PasswordResetView,
+)
 from django.contrib.messages.views import SuccessMessageMixin
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
@@ -9,7 +17,14 @@ from django.urls import reverse, reverse_lazy
 from django.views import View
 from django.views.generic import CreateView, UpdateView
 
-from .forms import CustomAuthenticationForm, CustomUserCreationForm, ProfileUpdateForm
+from .forms import (
+    CustomAuthenticationForm,
+    CustomPasswordChangeForm,
+    CustomPasswordResetForm,
+    CustomSetPasswordForm,
+    CustomUserCreationForm,
+    ProfileUpdateForm,
+)
 from .models import CustomUser
 
 
@@ -137,3 +152,49 @@ class ProfileOwnershipDetailView(LoginRequiredMixin, View):
         if kwargs.get("pk") != request.user.pk:
             raise PermissionDenied("You can only view and edit your own profile.")
         return redirect("profile")
+
+
+class CustomPasswordChangeView(LoginRequiredMixin, SuccessMessageMixin, PasswordChangeView):
+    """Allow authenticated users to change their own password."""
+
+    form_class = CustomPasswordChangeForm
+    template_name = "accounts/password_change_form.html"
+    success_url = reverse_lazy("profile")
+    success_message = "Your password has been updated."
+
+    def form_invalid(self, form):
+        messages.error(
+            self.request,
+            "Could not update your password. Please fix the highlighted errors.",
+        )
+        return super().form_invalid(form)
+
+
+class CustomPasswordResetView(PasswordResetView):
+    """Send password reset instructions to a registered user's email."""
+
+    form_class = CustomPasswordResetForm
+    template_name = "registration/password_reset_form.html"
+    email_template_name = "registration/password_reset_email.txt"
+    subject_template_name = "registration/password_reset_subject.txt"
+    success_url = reverse_lazy("password_reset_done")
+
+
+class CustomPasswordResetDoneView(PasswordResetDoneView):
+    """Display confirmation after a password reset email is requested."""
+
+    template_name = "registration/password_reset_done.html"
+
+
+class CustomPasswordResetConfirmView(PasswordResetConfirmView):
+    """Validate token and allow setting a new password."""
+
+    form_class = CustomSetPasswordForm
+    template_name = "registration/password_reset_confirm.html"
+    success_url = reverse_lazy("password_reset_complete")
+
+
+class CustomPasswordResetCompleteView(PasswordResetCompleteView):
+    """Display confirmation after password reset completes."""
+
+    template_name = "registration/password_reset_complete.html"

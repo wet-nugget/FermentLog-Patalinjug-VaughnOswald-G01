@@ -42,7 +42,7 @@
             <div class="soft-panel p-4 h-100">
                 <div class="eyebrow">Logged batches</div>
                 <div class="metric-value mt-2">{{ total_batch_count }}</div>
-                <div class="text-secondary small">total jars tracked</div>
+                <div class="text-secondary small">{{ total_task_count }} task{{ total_task_count|pluralize }} · {{ total_inspection_count }} inspection{{ total_inspection_count|pluralize }}</div>
             </div>
         </div>
     </div>

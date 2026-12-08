@@ -1503,3 +1503,126 @@ class InspectionLogTests(TestCase):
             ).status_code,
             403,
         )
+
+
+class BatchReportsTests(TestCase):
+    """Owner-scoped summary report analytics, empty states, and role access."""
+
+    def setUp(self):
+        self.password = "BrineBatch!2026"
+        self.owner = CustomUser.objects.create_user(
+            username="rep_owner",
+            email="rep_owner@fermentlog.test",
+            password=self.password,
+            first_name="Report",
+            last_name="Owner",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.other = CustomUser.objects.create_user(
+            username="rep_other",
+            email="rep_other@fermentlog.test",
+            password=self.password,
+            first_name="Other",
+            last_name="User",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.admin = CustomUser.objects.create_user(
+            username="rep_admin",
+            email="rep_admin@fermentlog.test",
+            password=self.password,
+            first_name="Rep",
+            last_name="Admin",
+            role=CustomUser.Role.ADMIN,
+        )
+        self.sauerkraut = FermentType.objects.get(name="Sauerkraut")
+
+    def test_reports_empty_state_and_role_restrictions(self):
+        url = reverse("batch_reports")
+        self.assertRedirects(self.client.get(url), f"{reverse('login')}?next={url}")
+
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+        self.client.force_login(self.owner)
+        resp = self.client.get(url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["total_batches"], 0)
+        self.assertEqual(resp.context["completion_rate"], 0.0)
+        self.assertIsNone(resp.context["avg_duration_days"])
+        self.assertIsNone(resp.context["avg_ph"])
+
+    def test_reports_computes_owner_scoped_metrics_and_excludes_other_users(self):
+        today = timezone.localdate()
+        completed_batch = JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=self.sauerkraut,
+            jar_id="REP-01",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=today - timedelta(days=12),
+            target_duration_days=10,
+            status=JarBatch.Status.COMPLETED,
+            completion_date=today - timedelta(days=2),
+            salt_ratio=Decimal("2.20"),
+        )
+        JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=self.sauerkraut,
+            jar_id="REP-02",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=today - timedelta(days=3),
+            target_duration_days=14,
+            status=JarBatch.Status.FERMENTING,
+            salt_ratio=Decimal("2.20"),
+        )
+        InspectionLog.objects.create(
+            batch=completed_batch,
+            inspection_date=today - timedelta(days=2),
+            ph_reading=Decimal("3.40"),
+            flavor_profile="Crisp, Tangy",
+            bottling_date=today - timedelta(days=2),
+            is_final=True,
+        )
+        MaintenanceTask.objects.create(
+            batch=completed_batch,
+            task_type="Final bottle",
+            scheduled_date=today - timedelta(days=2),
+            status=MaintenanceTask.Status.COMPLETED,
+            completed_at=timezone.now(),
+        )
+
+        # Other user's data must not bleed into owner's report
+        other_batch = JarBatch.objects.create(
+            user=self.other,
+            ferment_type=self.sauerkraut,
+            jar_id="OTHER-99",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=today - timedelta(days=20),
+            target_duration_days=20,
+            status=JarBatch.Status.COMPLETED,
+            completion_date=today,
+            salt_ratio=Decimal("2.20"),
+        )
+        InspectionLog.objects.create(
+            batch=other_batch,
+            inspection_date=today,
+            ph_reading=Decimal("9.90"),
+            flavor_profile="Secret Other Flavor",
+            bottling_date=today,
+            is_final=True,
+        )
+
+        self.client.force_login(self.owner)
+        resp = self.client.get(reverse("batch_reports"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["total_batches"], 2)
+        self.assertEqual(resp.context["completed_count"], 1)
+        self.assertEqual(resp.context["completion_rate"], 50.0)
+        self.assertEqual(resp.context["avg_duration_days"], 10.0)
+        self.assertEqual(resp.context["avg_ph"], Decimal("3.40"))
+        self.assertEqual(resp.context["task_completion_rate"], 100.0)
+        self.assertContains(resp, "Crisp")
+        self.assertNotContains(resp, "Secret Other Flavor")
+        self.assertNotContains(resp, "OTHER-99")
