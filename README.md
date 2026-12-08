@@ -1,49 +1,94 @@
 # FermentLog
 
-**FermentLog** is a full-stack Django web application for home fermentation schedule and jar management. It enables home fermentation hobbyists to organize their fermentation jars, calculate brine salt and sugar ratios, monitor batch progress, and manage standard culture baselines backed by PostgreSQL / Supabase or SQLite for local testing.
+**FermentLog** is a full-stack Django web application for home fermentation schedule and jar management, deployed live on **Render** and backed by **Supabase (PostgreSQL)**. It enables home fermentation hobbyists to organize fermentation jars, calculate headspace-adjusted brine salt and sugar ratios, follow auto-generated maintenance schedules, log pH and tasting inspections, and review batch outcome reports.
+
+## Live Deployment & Test Accounts
+
+- **Live Deployment Link:** [https://fermentlog.onrender.com/](https://fermentlog.onrender.com/)
+- **GitHub Repository:** [https://github.com/wet-nugget/FermentLog-Patalinjug-VaughnOswald-G01](https://github.com/wet-nugget/FermentLog-Patalinjug-VaughnOswald-G01)
+- **Final SDD (PDF):** [`docs/FermentLog-Patalinjug-VaughnOswald-G01-SDD.pdf`](docs/FermentLog-Patalinjug-VaughnOswald-G01-SDD.pdf)
+
+> **Note:** Render's free-tier web service sleeps after inactivity. If the site was idle, the first page load may take 30–50 seconds to wake.
+
+### Demo Test Accounts (Seeded Automatically)
+
+| Role | Username | Email | Password |
+| --- | --- | --- | --- |
+| **Administrator** | `benchadmin` | `admin@fermentlog.test` | `BrineAdmin!2026` |
+| **Home Fermenter** | `krautkeeper` | `kraut@fermentlog.test` | `BrineBatch!2026` |
+
+*(Demo accounts and sample batches are idempotently created by `python manage.py seed_demo_data`.)*
+
+---
 
 ## Core & Standard Features
 
-### Batch & Jar Logger (`batches`)
-- **Batch & Jar Entry Management (`/batches/`, `/batches/new/`, `/batches/<id>/`)**
-  - Create, view, edit, archive/restore, and delete fermentation batches (`JarBatch`) linked to standard `FermentType` categories and `RatioTemplate` presets.
+### Batch, Schedule & Inspection Management (`batches`)
+- **Batch & Jar Logger (`/batches/`, `/batches/new/`, `/batches/<id>/`)**
+  - Create, inspect, search/filter, edit, archive/restore, and delete fermentation batches (`JarBatch`) linked to standard `FermentType` categories and `RatioTemplate` presets.
   - Enforces unique jar labels per user (`unique_user_jar_id`, case-insensitive), positive jar capacity (`0.01–100,000 mL`), bounded target duration (`0–3,650 days`), bounded salt/sugar ratios (`0–100%`), non-future start/completion dates, lifecycle status (`FERMENTING`, `COLD STORAGE`, `COMPLETED`), and completion-date rules (`BR-09`).
-  - Tracks elapsed fermentation days, remaining target days, progress percentages, and recipe ingredient notes.
+  - Tracks elapsed fermentation days, remaining target days, visual maturity progress bars, and recipe ingredient notes.
 - **Recipe & Ratio Calculator (`/batches/calculator/`)**
   - Restricted server-side to Home Fermenter accounts (`FermenterBatchMixin`, HTTP `403` for Administrators).
-  - Computes working vessel volume after headspace allowance (default 15%), brine salt weights, produce + brine salt totals, and sugar weights in grams, with clear flash feedback on valid and invalid inputs.
-  - Supports loading standard ratio presets and launching a new jar batch pre-filled with the calculated values.
+  - Computes working vessel volume after headspace allowance (default 15%), brine salt weights, produce + brine salt totals, and sugar weights in grams, with one-click pre-filled batch creation.
 - **Culture & Ratio Reference Library (`/batches/categories/`)**
-  - Seeded with standard fermentation baselines (`Sauerkraut`, `Kimchi`, `Hot Sauce`, `Kombucha`) and default ratio templates.
+  - Seeded with standard fermentation baselines (`Sauerkraut`, `Kimchi`, `Hot Sauce`, `Kombucha`) and default ratio presets.
   - Administrator-only creation and editing of ferment categories and ratio presets (`BR-12`) with server-side validation and case-insensitive uniqueness checks.
+- **Automated Maintenance Scheduler & Alerts (`/batches/tasks/`, `/dashboard/fermenter/`)**
+  - Auto-generates ferment-specific maintenance tasks (e.g., CO₂ burping, SCOBY health checks, cold-storage maturity checks) when a batch is logged, safely refreshes pending tasks when schedule fields change (preserving completed and manual tasks), and supports custom tasks and `POST`-only completion toggles.
+  - Surfaces overdue, due-today, and ready-to-transition batch alerts on **Fermenter Station**.
+- **Taste & Inspection Logging (`/batches/<id>/inspections/new/`)**
+  - Records pH readings (`0.00–14.00`), flavor profiles, visual notes, and bottling dates with optional atomic completion of the parent `JarBatch` (`BR-09`).
+- **Batch Summary Reports (`/batches/reports/`)**
+  - Computes owner-scoped completion rate, average fermentation duration, average pH, task adherence rate, per-category performance breakdown, and sensory flavor profile distribution.
 
-### Account, Role Dashboards & Profile (`accounts`, `dashboard`)
+### Account, Role Dashboards & UI Polish (`accounts`, `dashboard`, `static`)
 - **Account Registration (`/accounts/signup/`)**: Validates required fields, valid email format, case-insensitive unique email, unique username, optional contact number format, and matching password confirmation with Django password hashing.
-- **Session Login & Logout (`/accounts/login/`, `/accounts/logout/`)**: Authenticates users with explicit invalid-credential feedback, requires `POST` for logout, and protects private routes from anonymous access.
-- **Role-Based Dashboards (`/`, `/dashboard/fermenter/`, `/dashboard/admin/`)**: Separates **Home Fermenter** (`FERMENTER`) and **Administrator** (`ADMIN`) workspaces with `RoleRequiredMixin` (`403 Forbidden` on cross-role access).
-- **User Profile (`/accounts/profile/`)**: Allows logged-in users to view and edit only their own profile details (`first_name`, `last_name`, `email`, `contact_number`, `preferred_ferment`, `bio`, and `profile_photo`).
+- **Session Login, Logout & Password Management (`/accounts/login/`, `/accounts/logout/`, `/accounts/password-change/`, `/accounts/password-reset/`)**: Session-based authentication, `POST`-only logout, authenticated password change, and token-based password reset (uses SMTP when `EMAIL_HOST` is configured, with a safe console backend fallback).
+- **Role-Based Dashboards (`/`, `/dashboard/fermenter/`, `/dashboard/admin/`)**: Separates **Home Fermenter** (`FERMENTER`) and **Administrator** (`ADMIN`) workspaces with `RoleRequiredMixin` (`403 Forbidden` on cross-role access) and query-optimized live metrics.
+- **User Profile (`/accounts/profile/`)**: Self-scoped profile viewing and editing (`first_name`, `last_name`, `email`, `contact_number`, `preferred_ferment`, `bio`, `profile_photo`).
+- **Production Hardening & UX Polish**: Custom `403`/`404`/`500` templates (standalone `500.html`), zero `|safe` filters on user input, `transaction.atomic()` writes, FermentLog SVG/PNG brand icons, pre-paint dark/light theme persistence, route-aware loading skeletons (`static/js/navigation.js`), dismissible alerts, and print-friendly detail/report styles.
 
-> **Role Key Note (ISS-02):** `CustomUser.Role.ADMIN` stores `"ADMIN"` in the database with the display label `"Administrator"` (rather than `"ADMINISTRATOR"` used in SDD v1.0 prose). This value is intentionally preserved to maintain compatibility with the `valid_user_role` database `CheckConstraint` and existing records; see `accounts/models.py`.
+> **Role Key Note (ISS-02):** `CustomUser.Role.ADMIN` stores `"ADMIN"` in the database with the display label `"Administrator"`. This value is intentionally preserved to maintain compatibility with the `valid_user_role` database `CheckConstraint` and existing records; see [`accounts/models.py`](accounts/models.py).
 
-## Hardening & Security Highlights (PD3)
-
-- **Server-Side Validation & Model Integrity:** Every core form (`JarBatchForm`, `RatioTemplateForm`, `FermentTypeForm`, `RatioCalculatorForm`) validates ranges, required fields, dates, and case-insensitive uniqueness server-side, backed by `JarBatch.clean()`, `RatioTemplate.clean()`, field validators, and database `CheckConstraint` / `UniqueConstraint` rules (`batches/migrations/0004_harden_validators_and_constraints.py`).
-- **Access Control & IDOR Protection:** All core routes require authentication (`LoginRequiredMixin`), enforce role checks server-side in views (`FermenterBatchMixin`, `AdminReferenceMixin`, `RoleRequiredMixin`), and isolate batch records per owner (`OwnerBatchMixin` returns `403 Forbidden` on GET/POST for another user's jar ID). Mutating actions (create, edit, archive toggle, delete, logout) are `POST`-only with CSRF protection and confirmation pages for deletions.
-- **Atomic Writes & Query Optimization:** Multi-step and mutating views (`batches/views.py`, `accounts/views.py`, `seed_demo_data.py`) run inside `transaction.atomic()` with graceful `IntegrityError` handling and Post/Redirect/Get (PRG). List and dashboard views use `select_related`, filtered `Prefetch`, and `aggregate()` counts to eliminate N+1 queries.
-- **Safe Rendering & Environment Security:** Zero raw SQL queries and zero `|safe` template filters on user input. `fermentlog/settings.py` loads secrets exclusively from `.env`, defaults `DEBUG` to `False` when omitted, raises `ImproperlyConfigured` if `DEBUG=False` with a missing or `django-insecure-` `SECRET_KEY`, and enables `SECURE_CONTENT_TYPE_NOSNIFF`, `SESSION_COOKIE_HTTPONLY`, and env-gated `SESSION_COOKIE_SECURE` / `CSRF_COOKIE_SECURE`.
-- **Custom Error Pages (`403`, `404`, `500`):**
-  - `templates/403.html` and `templates/404.html` render branded FermentLog recovery pages when `DEBUG=False` (and `get_object_or_404` / `SingleObjectMixin` handle missing record IDs cleanly).
-  - `templates/500.html` is a standalone HTML/CSS error template with zero dependency on `base.html`, `request`, `user`, or template context processors so server errors never cascade.
+---
 
 ## Tech Stack
 
-- **Backend & Templates:** Python, Django 6.1.3, Django Templates, Bootstrap 5.3.3
-- **Database:** PostgreSQL / Supabase (`psycopg[binary]`) or SQLite (local testing)
+- **Backend & Templates:** Python 3.14, Django 6.1.3, Django Templates, Bootstrap 5.3.3
+- **Database:** PostgreSQL / Supabase (`psycopg[binary]`, `dj-database-url`) or SQLite (local testing)
+- **Production Serving:** Gunicorn, WhiteNoise (`CompressedManifestStaticFilesStorage`), Render Web Service
 - **Media / Config:** Pillow, `python-dotenv`
 
-## Local Setup
+---
 
-### 1. Create a Virtual Environment & Install Dependencies
+## Deployment Steps (Render + Supabase)
+
+1. **Provision Supabase PostgreSQL**
+   - Create a Supabase project and obtain the **Session Pooler** connection URI (`aws-0-<region>.pooler.supabase.com:5432`, IPv4-compatible for Render free tier) along with `SUPABASE_URL` and `SUPABASE_ANON_KEY`.
+2. **Configure Render Web Service (`main` branch)**
+   - Connect `wet-nugget/FermentLog-Patalinjug-VaughnOswald-G01` to a Render Python Web Service deploying from `main` (configured via [`render.yaml`](render.yaml) and [`build.sh`](build.sh)):
+     - **Build Command:** `./build.sh` (installs `requirements.txt`, runs `collectstatic --no-input`, applies `migrate`, and runs idempotent `seed_demo_data`)
+     - **Start Command:** `gunicorn fermentlog.wsgi:application --workers 2 --threads 4 --timeout 60`
+     - **Health Check Path:** `/accounts/login/`
+3. **Set Production Environment Variables on Render**
+   - `DEBUG=False`
+   - `SECRET_KEY` (generated 50+ character key, never `django-insecure-...`)
+   - `DATABASE_URL` (Supabase Session Pooler URI)
+   - `DB_ENGINE=django.db.backends.postgresql`
+   - `DB_SSLMODE=require`
+   - `SECURE_SSL_REDIRECT=True`
+   - `ALLOWED_HOSTS=fermentlog.onrender.com` (Render's `RENDER_EXTERNAL_HOSTNAME` is also appended automatically)
+   - `CSRF_TRUSTED_ORIGINS=https://fermentlog.onrender.com`
+   - `SUPABASE_URL` & `SUPABASE_ANON_KEY`
+4. **Verify in Incognito Browser**
+   - Confirm HTTPS access at `https://fermentlog.onrender.com/`, WhiteNoise-hashed static assets, login for both `benchadmin` and `krautkeeper`, full CRUD/calculator/task/inspection/report flows, and custom `404.html` on unknown routes.
+
+---
+
+## Local Setup & Automated Tests
+
+### 1. Create Virtual Environment & Install Dependencies
 ```bash
 python -m venv venv
 # Windows PowerShell:
@@ -55,24 +100,9 @@ pip install -r requirements.txt
 ```
 
 ### 2. Configure Database Environment
-
-#### Option A: PostgreSQL / Supabase (Production / Primary Setup)
-1. Copy `.env.example` to `.env`:
-   ```bash
-   cp .env.example .env
-   ```
-2. Fill in your `SECRET_KEY`, `DEBUG` (`True` for local development, `False` for production with a non-`django-insecure-` key), and PostgreSQL / Supabase credentials (`DB_ENGINE=django.db.backends.postgresql`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, `DB_SSLMODE`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`).
-
-#### Option B: SQLite Setup (For Local Testing Without Supabase)
-If you want to run or test FermentLog locally without connecting to Supabase/PostgreSQL:
-1. Copy `.env.example` to `.env` (or edit your existing `.env`).
-2. Comment out the PostgreSQL `DB_*` variables and enable the SQLite variables at the bottom of `.env`:
-   ```env
-   DB_ENGINE=django.db.backends.sqlite3
-   DB_NAME=db.sqlite3
-   ```
-   *(Alternatively, override for the current terminal session only using environment variables shown in Step 4 below.)*
-3. Note: `*.sqlite3`, `db.sqlite3`, and `.env` are listed in `.gitignore` so local databases and secrets are never committed.
+Copy `.env.example` to `.env` and configure either:
+- **PostgreSQL / Supabase:** set `DATABASE_URL` (or `DB_ENGINE=django.db.backends.postgresql`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, `DB_SSLMODE`).
+- **Local SQLite Testing:** set `DB_ENGINE=django.db.backends.sqlite3` and `DB_NAME=db.sqlite3`.
 
 ### 3. Apply Migrations, Seed Demo Data & Run Server
 ```bash
@@ -80,13 +110,10 @@ python manage.py migrate
 python manage.py seed_demo_data
 python manage.py runserver
 ```
-The `seed_demo_data` command creates sample batches and two test accounts:
-- **Administrator:** `benchadmin` (`admin@fermentlog.test`) / `BrineAdmin!2026`
-- **Home Fermenter:** `krautkeeper` (`kraut@fermentlog.test`) / `BrineBatch!2026`
 
 ### 4. Run Automated Tests
 
-FermentLog includes **51 automated Django tests** (`batches`: 28, `accounts`: 16, `dashboard`: 7) covering authentication, validation, business rules, IDOR/role security, POST-only mutations, custom 404/500 error pages, FK integrity, XSS escaping, and dashboard N+1 query regression checks.
+FermentLog includes **72 automated Django tests** (`accounts`, `batches`, `dashboard`) covering authentication, password change/reset, batch/task/inspection validation, business rules, IDOR/role security, `POST`-only mutations, custom `404`/`500` error pages, FK integrity, XSS escaping, N+1 query regression checks, and Render/WhiteNoise deployment readiness.
 
 #### With PostgreSQL / Supabase (configured in `.env`)
 ```bash
@@ -106,4 +133,13 @@ python manage.py test -v 2
 DB_ENGINE=django.db.backends.sqlite3 DB_NAME=":memory:" python manage.py test -v 2
 ```
 
-*(Optionally run `python manage.py check` to confirm zero Django system check warnings.)*
+*(Optionally run `python manage.py check` and `python manage.py makemigrations --check --dry-run` to confirm zero warnings or pending migrations.)*
+
+---
+
+## Documentation Archive
+
+- **Final Software Design Document (PD4):** [`docs/FermentLog-Patalinjug-VaughnOswald-G01-SDD.pdf`](docs/FermentLog-Patalinjug-VaughnOswald-G01-SDD.pdf)
+- **PD4 Checkpoint Progress Report:** [`docs/FermentLog-Patalinjug-VaughnOswald-G01-Progress.pdf`](docs/FermentLog-Patalinjug-VaughnOswald-G01-Progress.pdf)
+- **PD3 Hardening Report:** [`docs/FermentLog-Patalinjug-VaughnOswald-G01-PD3.pdf`](docs/FermentLog-Patalinjug-VaughnOswald-G01-PD3.pdf)
+- **PD2 Core Feature Report:** [`docs/FermentLog-Patalinjug-VaughnOswald-G1-PD2.pdf`](docs/FermentLog-Patalinjug-VaughnOswald-G1-PD2.pdf)
