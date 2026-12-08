@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+
+{% block title %}Add Task · {{ batch.jar_id }}{% endblock %}
+
+{% block content %}
+<section class="py-2 py-lg-4">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-4 mb-5">
+        <div>
+            <div class="eyebrow">Maintenance Scheduler · {{ batch.jar_id }}</div>
+            <h1 class="display-title mt-3">Schedule a<br>care task.</h1>
+            <p class="text-secondary mt-3 mb-0">Add a custom burping, feeding, tasting, or cold-storage reminder for <strong>{{ batch.display_title }}</strong>.</p>
+        </div>
+        <a href="{% url 'batch_detail' batch.pk %}" class="btn btn-outline-theme rounded-pill px-4">Cancel &amp; return</a>
+    </div>
+
+    <div class="row justify-content-center">
+        <div class="col-lg-8">
+            <div class="soft-panel p-4 p-md-5">
+                <form method="post" novalidate>
+                    {% csrf_token %}
+                    {% if form.non_field_errors %}
+                        <div class="errorlist mb-3">{{ form.non_field_errors }}</div>
+                    {% endif %}
+                    {% for field in form %}
+                        <div class="form-field mb-3">
+                            {{ field.label_tag }}
+                            {{ field }}
+                            {% if field.errors %}<div class="errorlist">{{ field.errors }}</div>{% endif %}
+                            {% if field.help_text %}<div class="helptext mt-1">{{ field.help_text }}</div>{% endif %}
+                        </div>
+                    {% endfor %}
+                    <div class="d-flex flex-wrap gap-2 mt-4">
+                        <button type="submit" class="btn btn-lime">Save maintenance task <span aria-hidden="true">↗</span></button>
+                        <a href="{% url 'batch_detail' batch.pk %}" class="btn btn-outline-theme rounded-pill px-4">Cancel</a>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</section>
+{% endblock %}

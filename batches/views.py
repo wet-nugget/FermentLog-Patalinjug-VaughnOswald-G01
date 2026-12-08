@@ -1,12 +1,15 @@
+from collections import Counter
 from decimal import Decimal, InvalidOperation
 
 from django.contrib import messages
 from django.contrib.messages.views import SuccessMessageMixin
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Q
+from django.db.models import Avg, Count, Q
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse, reverse_lazy
+from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 from django.views.generic import (
     CreateView,
@@ -24,11 +27,14 @@ from dashboard.views import RoleRequiredMixin
 from .calculations import calculate_batch_ratios
 from .forms import (
     FermentTypeForm,
+    InspectionLogForm,
     JarBatchForm,
+    MaintenanceTaskForm,
     RatioCalculatorForm,
     RatioTemplateForm,
 )
-from .models import FermentType, JarBatch, RatioTemplate
+from .models import FermentType, InspectionLog, JarBatch, MaintenanceTask, RatioTemplate
+from .services import generate_maintenance_schedule
 
 
 def _build_active_templates_payload():
@@ -258,15 +264,21 @@ class BatchCreateView(FermenterBatchMixin, CreateView):
         try:
             with transaction.atomic():
                 response = super().form_valid(form)
+                created_tasks = generate_maintenance_schedule(self.object)
         except IntegrityError:
             form.add_error(
                 None,
                 "Could not save this batch because a conflicting jar record already exists or a database constraint was violated.",
             )
             return self.form_invalid(form)
+        task_suffix = (
+            f" ({len(created_tasks)} maintenance task{'s' if len(created_tasks) != 1 else ''} scheduled)."
+            if created_tasks
+            else "."
+        )
         messages.success(
             self.request,
-            f"Batch '{self.object.jar_id}' has been logged to your fermentation bench.",
+            f"Batch '{self.object.jar_id}' has been logged to your fermentation bench{task_suffix}",
         )
         return response
 
@@ -288,6 +300,19 @@ class BatchDetailView(OwnerBatchMixin, DetailView):
     template_name = "batches/batch_detail.html"
     context_object_name = "batch"
 
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        tasks = list(self.object.maintenance_tasks.all())
+        context["maintenance_tasks"] = tasks
+        context["pending_task_count"] = sum(
+            1 for t in tasks if t.status == MaintenanceTask.Status.PENDING
+        )
+        context["completed_task_count"] = sum(
+            1 for t in tasks if t.status == MaintenanceTask.Status.COMPLETED
+        )
+        context["inspection_logs"] = list(self.object.inspection_logs.all())
+        return context
+
 
 class BatchUpdateView(OwnerBatchMixin, UpdateView):
     """Owner-scoped update view for modifying jar metadata, ratios, status, and notes."""
@@ -308,9 +333,29 @@ class BatchUpdateView(OwnerBatchMixin, UpdateView):
         return context
 
     def form_valid(self, form):
+        previous_schedule_key = (
+            JarBatch.objects.filter(pk=self.object.pk)
+            .values_list(
+                "start_date",
+                "ferment_type_id",
+                "target_duration_days",
+                "status",
+                "is_archived",
+            )
+            .first()
+        )
         try:
             with transaction.atomic():
                 response = super().form_valid(form)
+                current_schedule_key = (
+                    self.object.start_date,
+                    self.object.ferment_type_id,
+                    self.object.target_duration_days,
+                    self.object.status,
+                    self.object.is_archived,
+                )
+                if current_schedule_key != previous_schedule_key:
+                    generate_maintenance_schedule(self.object, replace_pending=True)
         except IntegrityError:
             form.add_error(
                 None,
@@ -380,6 +425,561 @@ class BatchDeleteView(OwnerBatchMixin, DeleteView):
             return redirect("batch_detail", pk=batch_pk)
         messages.success(self.request, f"Batch '{jar_id}' has been permanently deleted.")
         return response
+
+
+class MaintenanceTaskListView(FermenterBatchMixin, ListView):
+    """Owner-scoped maintenance schedule across active and completed jar batches."""
+
+    model = MaintenanceTask
+    template_name = "batches/task_list.html"
+    context_object_name = "tasks"
+
+    def get_queryset(self):
+        today = timezone.localdate()
+        queryset = (
+            MaintenanceTask.objects.select_related("batch", "batch__ferment_type")
+            .filter(batch__user=self.request.user, batch__is_archived=False)
+        )
+        task_filter = (self.request.GET.get("filter") or "pending").strip()
+        if task_filter == "overdue":
+            queryset = queryset.filter(
+                status=MaintenanceTask.Status.PENDING, scheduled_date__lt=today
+            )
+        elif task_filter == "completed":
+            queryset = queryset.filter(status=MaintenanceTask.Status.COMPLETED)
+        elif task_filter == "pending":
+            queryset = queryset.filter(status=MaintenanceTask.Status.PENDING)
+
+        batch_id = (self.request.GET.get("batch") or "").strip()
+        if batch_id.isdigit():
+            queryset = queryset.filter(batch_id=int(batch_id))
+        return queryset
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        today = timezone.localdate()
+        base_qs = MaintenanceTask.objects.filter(
+            batch__user=self.request.user, batch__is_archived=False
+        )
+        counts = base_qs.aggregate(
+            pending_count=Count("id", filter=Q(status=MaintenanceTask.Status.PENDING)),
+            overdue_count=Count(
+                "id",
+                filter=Q(
+                    status=MaintenanceTask.Status.PENDING,
+                    scheduled_date__lt=today,
+                ),
+            ),
+            due_today_count=Count(
+                "id",
+                filter=Q(
+                    status=MaintenanceTask.Status.PENDING,
+                    scheduled_date=today,
+                ),
+            ),
+            completed_count=Count(
+                "id", filter=Q(status=MaintenanceTask.Status.COMPLETED)
+            ),
+        )
+        context.update(counts)
+        context["selected_filter"] = (self.request.GET.get("filter") or "pending").strip()
+        context["selected_batch"] = (self.request.GET.get("batch") or "").strip()
+        context["user_batches"] = JarBatch.objects.filter(
+            user=self.request.user, is_archived=False
+        ).order_by("jar_id")
+        return context
+
+
+class MaintenanceTaskCreateView(FermenterBatchMixin, CreateView):
+    """Create a manual maintenance task on an owner's jar batch."""
+
+    model = MaintenanceTask
+    form_class = MaintenanceTaskForm
+    template_name = "batches/task_form.html"
+
+    def dispatch(self, request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return self.handle_no_permission()
+        if request.user.role != self.required_role:
+            raise PermissionDenied(self.denied_message)
+        self.batch = get_object_or_404(
+            JarBatch.objects.select_related("ferment_type"),
+            pk=kwargs["batch_pk"],
+        )
+        if self.batch.user_id != request.user.id:
+            raise PermissionDenied("You can only schedule tasks for your own jar batches.")
+        return super(RoleRequiredMixin, self).dispatch(request, *args, **kwargs)
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["batch"] = self.batch
+        return kwargs
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["batch"] = self.batch
+        return context
+
+    def form_valid(self, form):
+        form.instance.batch = self.batch
+        form.instance.is_auto_generated = False
+        try:
+            with transaction.atomic():
+                response = super().form_valid(form)
+        except IntegrityError:
+            form.add_error(None, "Could not save this maintenance task.")
+            return self.form_invalid(form)
+        messages.success(
+            self.request,
+            f"Added maintenance task '{self.object.task_type}' for {self.batch.jar_id}.",
+        )
+        return response
+
+    def form_invalid(self, form):
+        messages.error(
+            self.request,
+            "Could not add the maintenance task. Please fix the highlighted errors.",
+        )
+        return super().form_invalid(form)
+
+    def get_success_url(self):
+        return reverse("batch_detail", kwargs={"pk": self.batch.pk})
+
+
+class MaintenanceTaskToggleView(FermenterBatchMixin, View):
+    """POST-only toggle between PENDING and COMPLETED for an owner's task."""
+
+    def post(self, request, pk):
+        try:
+            with transaction.atomic():
+                task = get_object_or_404(
+                    MaintenanceTask.objects.select_related("batch"),
+                    pk=pk,
+                )
+                if task.batch.user_id != request.user.id:
+                    raise PermissionDenied(
+                        "You can only update maintenance tasks for your own jar batches."
+                    )
+                if task.status == MaintenanceTask.Status.COMPLETED:
+                    task.status = MaintenanceTask.Status.PENDING
+                    task.completed_at = None
+                    action_word = "reopened"
+                else:
+                    task.status = MaintenanceTask.Status.COMPLETED
+                    task.completed_at = timezone.now()
+                    action_word = "marked completed"
+                task.save(update_fields=["status", "completed_at"])
+        except IntegrityError:
+            messages.error(request, "Could not update task status. Please try again.")
+            return redirect("task_list")
+
+        messages.success(
+            request,
+            f"Task '{task.task_type}' for {task.batch.jar_id} {action_word}.",
+        )
+        next_url = (request.POST.get("next") or "").strip()
+        if next_url and url_has_allowed_host_and_scheme(
+            next_url, allowed_hosts={request.get_host()}
+        ):
+            return redirect(next_url)
+        return redirect("batch_detail", pk=task.batch_id)
+
+
+class MaintenanceTaskDeleteView(FermenterBatchMixin, DeleteView):
+    """Owner-scoped confirmation and deletion view for a maintenance task."""
+
+    model = MaintenanceTask
+    template_name = "batches/task_confirm_delete.html"
+    context_object_name = "task"
+
+    def get_queryset(self):
+        return MaintenanceTask.objects.select_related("batch", "batch__ferment_type")
+
+    def get_object(self, queryset=None):
+        obj = super().get_object(queryset=queryset)
+        if obj.batch.user_id != self.request.user.id:
+            raise PermissionDenied(
+                "You can only delete maintenance tasks for your own jar batches."
+            )
+        return obj
+
+    def get_success_url(self):
+        return reverse("batch_detail", kwargs={"pk": self.object.batch_id})
+
+    def form_valid(self, form):
+        batch_pk = self.object.batch_id
+        task_label = self.object.task_type
+        try:
+            with transaction.atomic():
+                response = super().form_valid(form)
+        except IntegrityError:
+            messages.error(self.request, "Could not delete this maintenance task.")
+            return redirect("batch_detail", pk=batch_pk)
+        messages.success(self.request, f"Maintenance task '{task_label}' was deleted.")
+        return response
+
+
+class BatchRegenerateTasksView(FermenterBatchMixin, View):
+    """POST-only action to regenerate pending auto-generated tasks for a batch."""
+
+    def post(self, request, pk):
+        with transaction.atomic():
+            batch = get_object_or_404(
+                JarBatch.objects.select_related("ferment_type"), pk=pk
+            )
+            if batch.user_id != request.user.id:
+                raise PermissionDenied(
+                    "You can only manage schedules for your own jar batches."
+                )
+            created = generate_maintenance_schedule(batch, replace_pending=True)
+        messages.info(
+            request,
+            f"Refreshed maintenance schedule for '{batch.jar_id}' ({len(created)} pending task{'s' if len(created) != 1 else ''}).",
+        )
+        return redirect("batch_detail", pk=batch.pk)
+
+
+def _sync_batch_completion_from_inspection(form, inspection: InspectionLog) -> bool:
+    """Update parent JarBatch to COMPLETED when requested with a bottling date."""
+    if form.cleaned_data.get("complete_batch") and inspection.bottling_date:
+        batch = inspection.batch
+        batch.status = JarBatch.Status.COMPLETED
+        batch.completion_date = inspection.bottling_date
+        batch.full_clean()
+        batch.save()
+        return True
+    return False
+
+
+class InspectionCreateView(FermenterBatchMixin, CreateView):
+    """Create a taste & inspection log entry for an owner's jar batch."""
+
+    model = InspectionLog
+    form_class = InspectionLogForm
+    template_name = "batches/inspection_form.html"
+
+    def dispatch(self, request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return self.handle_no_permission()
+        if request.user.role != self.required_role:
+            raise PermissionDenied(self.denied_message)
+        self.batch = get_object_or_404(
+            JarBatch.objects.select_related("ferment_type"),
+            pk=kwargs["batch_pk"],
+        )
+        if self.batch.user_id != request.user.id:
+            raise PermissionDenied(
+                "You can only log inspections for your own jar batches."
+            )
+        return super(RoleRequiredMixin, self).dispatch(request, *args, **kwargs)
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["batch"] = self.batch
+        return kwargs
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["batch"] = self.batch
+        return context
+
+    def form_valid(self, form):
+        form.instance.batch = self.batch
+        try:
+            with transaction.atomic():
+                response = super().form_valid(form)
+                completed_batch = _sync_batch_completion_from_inspection(
+                    form, self.object
+                )
+        except IntegrityError:
+            form.add_error(None, "Could not save this inspection log.")
+            return self.form_invalid(form)
+        suffix = " and marked batch Completed." if completed_batch else "."
+        messages.success(
+            self.request,
+            f"Inspection logged for '{self.batch.jar_id}'{suffix}",
+        )
+        return response
+
+    def form_invalid(self, form):
+        messages.error(
+            self.request,
+            "Could not save the inspection log. Please fix the highlighted errors.",
+        )
+        return super().form_invalid(form)
+
+    def get_success_url(self):
+        return reverse("batch_detail", kwargs={"pk": self.batch.pk})
+
+
+class InspectionUpdateView(FermenterBatchMixin, UpdateView):
+    """Owner-scoped update view for an existing taste & inspection log."""
+
+    model = InspectionLog
+    form_class = InspectionLogForm
+    template_name = "batches/inspection_form.html"
+    context_object_name = "inspection"
+
+    def get_queryset(self):
+        return InspectionLog.objects.select_related("batch", "batch__ferment_type")
+
+    def get_object(self, queryset=None):
+        obj = super().get_object(queryset=queryset)
+        if obj.batch.user_id != self.request.user.id:
+            raise PermissionDenied(
+                "You can only edit inspection logs for your own jar batches."
+            )
+        return obj
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["batch"] = self.object.batch
+        return kwargs
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["batch"] = self.object.batch
+        return context
+
+    def form_valid(self, form):
+        try:
+            with transaction.atomic():
+                response = super().form_valid(form)
+                completed_batch = _sync_batch_completion_from_inspection(
+                    form, self.object
+                )
+        except IntegrityError:
+            form.add_error(None, "Could not update this inspection log.")
+            return self.form_invalid(form)
+        suffix = " and marked batch Completed." if completed_batch else "."
+        messages.success(
+            self.request,
+            f"Inspection log for '{self.object.batch.jar_id}' updated{suffix}",
+        )
+        return response
+
+    def form_invalid(self, form):
+        messages.error(
+            self.request,
+            "Could not update the inspection log. Please fix the highlighted errors.",
+        )
+        return super().form_invalid(form)
+
+    def get_success_url(self):
+        return reverse("batch_detail", kwargs={"pk": self.object.batch_id})
+
+
+class InspectionDeleteView(FermenterBatchMixin, DeleteView):
+    """Owner-scoped confirmation and deletion view for an inspection log."""
+
+    model = InspectionLog
+    template_name = "batches/inspection_confirm_delete.html"
+    context_object_name = "inspection"
+
+    def get_queryset(self):
+        return InspectionLog.objects.select_related("batch", "batch__ferment_type")
+
+    def get_object(self, queryset=None):
+        obj = super().get_object(queryset=queryset)
+        if obj.batch.user_id != self.request.user.id:
+            raise PermissionDenied(
+                "You can only delete inspection logs for your own jar batches."
+            )
+        return obj
+
+    def get_success_url(self):
+        return reverse("batch_detail", kwargs={"pk": self.object.batch_id})
+
+    def form_valid(self, form):
+        batch_pk = self.object.batch_id
+        try:
+            with transaction.atomic():
+                response = super().form_valid(form)
+        except IntegrityError:
+            messages.error(self.request, "Could not delete this inspection log.")
+            return redirect("batch_detail", pk=batch_pk)
+        messages.success(self.request, "Inspection log has been deleted.")
+        return response
+
+
+class BatchReportsView(FermenterBatchMixin, TemplateView):
+    """Owner-scoped summary report of batch completion, duration, pH, tasks, and flavor."""
+
+    template_name = "batches/reports.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        user = self.request.user
+        batches = list(
+            JarBatch.objects.select_related("ferment_type")
+            .filter(user=user)
+            .order_by("-completion_date", "-start_date")
+        )
+
+        total_batches = len(batches)
+        active_count = sum(
+            1
+            for b in batches
+            if not b.is_archived and b.status == JarBatch.Status.FERMENTING
+        )
+        cold_storage_count = sum(
+            1
+            for b in batches
+            if not b.is_archived and b.status == JarBatch.Status.COLD_STORAGE
+        )
+        completed_batches = [
+            b for b in batches if b.status == JarBatch.Status.COMPLETED
+        ]
+        completed_count = len(completed_batches)
+        archived_count = sum(1 for b in batches if b.is_archived)
+
+        completion_rate = (
+            round((completed_count / total_batches) * 100, 1)
+            if total_batches > 0
+            else 0.0
+        )
+
+        durations = [
+            (b.completion_date - b.start_date).days
+            for b in completed_batches
+            if b.completion_date is not None
+        ]
+        avg_duration_days = (
+            round(sum(durations) / len(durations), 1) if durations else None
+        )
+
+        inspections = list(
+            InspectionLog.objects.select_related("batch", "batch__ferment_type")
+            .filter(batch__user=user)
+            .order_by("-inspection_date", "-id")
+        )
+        ph_values = [log.ph_reading for log in inspections if log.ph_reading is not None]
+        avg_ph = (
+            round(sum(ph_values) / Decimal(len(ph_values)), 2)
+            if ph_values
+            else None
+        )
+
+        task_stats = MaintenanceTask.objects.filter(batch__user=user).aggregate(
+            total_tasks_count=Count("id"),
+            completed_tasks_count=Count(
+                "id", filter=Q(status=MaintenanceTask.Status.COMPLETED)
+            ),
+        )
+        total_tasks_count = task_stats["total_tasks_count"] or 0
+        completed_tasks_count = task_stats["completed_tasks_count"] or 0
+        task_completion_rate = (
+            round((completed_tasks_count / total_tasks_count) * 100, 1)
+            if total_tasks_count > 0
+            else 0.0
+        )
+
+        # Per-category summary breakdown
+        category_map = {}
+        for batch in batches:
+            ft_id = batch.ferment_type_id
+            entry = category_map.setdefault(
+                ft_id,
+                {
+                    "name": batch.ferment_type.name,
+                    "total": 0,
+                    "completed": 0,
+                    "durations": [],
+                    "ph_values": [],
+                },
+            )
+            entry["total"] += 1
+            if batch.status == JarBatch.Status.COMPLETED:
+                entry["completed"] += 1
+                if batch.completion_date is not None:
+                    entry["durations"].append(
+                        (batch.completion_date - batch.start_date).days
+                    )
+
+        latest_ph_by_batch = {}
+        for log in inspections:
+            if log.ph_reading is not None:
+                latest_ph_by_batch.setdefault(log.batch_id, log.ph_reading)
+                ft_id = log.batch.ferment_type_id
+                if ft_id in category_map:
+                    category_map[ft_id]["ph_values"].append(log.ph_reading)
+
+        category_breakdown = []
+        for entry in sorted(category_map.values(), key=lambda x: x["name"]):
+            d_list = entry["durations"]
+            p_list = entry["ph_values"]
+            category_breakdown.append(
+                {
+                    "name": entry["name"],
+                    "total": entry["total"],
+                    "completed": entry["completed"],
+                    "avg_duration": (
+                        round(sum(d_list) / len(d_list), 1) if d_list else None
+                    ),
+                    "avg_ph": (
+                        round(sum(p_list) / Decimal(len(p_list)), 2)
+                        if p_list
+                        else None
+                    ),
+                }
+            )
+
+        # Flavor profile distribution across inspection logs
+        flavor_counter = Counter()
+        for log in inspections:
+            if log.flavor_profile:
+                for token in log.flavor_profile.split(","):
+                    cleaned = token.strip().lower()
+                    if cleaned:
+                        flavor_counter[cleaned] += 1
+
+        total_flavor_mentions = sum(flavor_counter.values())
+        flavor_distribution = [
+            {
+                "label": label.title(),
+                "count": count,
+                "percent": (
+                    round((count / total_flavor_mentions) * 100, 1)
+                    if total_flavor_mentions > 0
+                    else 0.0
+                ),
+            }
+            for label, count in flavor_counter.most_common(8)
+        ]
+
+        recent_completed_batches = [
+            {
+                "batch": b,
+                "duration_days": (
+                    (b.completion_date - b.start_date).days
+                    if b.completion_date is not None
+                    else None
+                ),
+                "latest_ph": latest_ph_by_batch.get(b.pk),
+            }
+            for b in completed_batches[:8]
+        ]
+
+        context.update(
+            {
+                "total_batches": total_batches,
+                "active_count": active_count,
+                "cold_storage_count": cold_storage_count,
+                "completed_count": completed_count,
+                "archived_count": archived_count,
+                "completion_rate": completion_rate,
+                "avg_duration_days": avg_duration_days,
+                "avg_ph": avg_ph,
+                "total_inspections": len(inspections),
+                "total_tasks_count": total_tasks_count,
+                "completed_tasks_count": completed_tasks_count,
+                "task_completion_rate": task_completion_rate,
+                "category_breakdown": category_breakdown,
+                "flavor_distribution": flavor_distribution,
+                "recent_completed_batches": recent_completed_batches,
+            }
+        )
+        return context
 
 
 class AdminReferenceMixin(RoleRequiredMixin):

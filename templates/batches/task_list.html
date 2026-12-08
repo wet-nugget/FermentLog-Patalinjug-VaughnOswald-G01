@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+
+{% block title %}Maintenance Schedule{% endblock %}
+
+{% block content %}
+<section class="py-2 py-lg-4">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-4 mb-5">
+        <div>
+            <div class="eyebrow">Maintenance Scheduler</div>
+            <h1 class="display-title mt-3">Burps, feeds &amp;<br>check-ins.</h1>
+            <p class="text-secondary mt-3 mb-0">Track auto-scheduled and custom jar care actions across your active fermentation bench.</p>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{% url 'batch_list' %}" class="btn btn-outline-theme rounded-pill px-4">View my batches</a>
+            <a href="{% url 'fermenter_dashboard' %}" class="btn btn-quiet">Back to station</a>
+        </div>
+    </div>
+
+    <div class="row g-3 mb-4">
+        <div class="col-6 col-md-3">
+            <div class="metric-card p-3 p-md-4 h-100">
+                <div class="small text-white-50">Overdue</div>
+                <div class="metric-value mt-1">{{ overdue_count }}</div>
+                <div class="small text-white-50">task{{ overdue_count|pluralize }} past due</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="soft-panel p-3 p-md-4 h-100">
+                <div class="eyebrow">Due today</div>
+                <div class="metric-value mt-1">{{ due_today_count }}</div>
+                <div class="small text-secondary">scheduled for today</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="soft-panel p-3 p-md-4 h-100">
+                <div class="eyebrow">Pending total</div>
+                <div class="metric-value mt-1">{{ pending_count }}</div>
+                <div class="small text-secondary">open care action{{ pending_count|pluralize }}</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="soft-panel p-3 p-md-4 h-100">
+                <div class="eyebrow">Completed</div>
+                <div class="metric-value mt-1">{{ completed_count }}</div>
+                <div class="small text-secondary">logged completions</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="soft-panel p-4 mb-4">
+        <form method="get" class="row g-3 align-items-end">
+            <div class="col-md-5">
+                <label for="id_filter" class="form-label">Status filter</label>
+                <select id="id_filter" name="filter" class="form-select">
+                    <option value="pending" {% if selected_filter == 'pending' %}selected{% endif %}>Pending tasks</option>
+                    <option value="overdue" {% if selected_filter == 'overdue' %}selected{% endif %}>Overdue only</option>
+                    <option value="completed" {% if selected_filter == 'completed' %}selected{% endif %}>Completed tasks</option>
+                    <option value="all" {% if selected_filter == 'all' %}selected{% endif %}>All tasks</option>
+                </select>
+            </div>
+            <div class="col-md-5">
+                <label for="id_batch" class="form-label">Jar batch</label>
+                <select id="id_batch" name="batch" class="form-select">
+                    <option value="">All active jars</option>
+                    {% for b in user_batches %}
+                        <option value="{{ b.pk }}" {% if selected_batch == b.pk|stringformat:"s" %}selected{% endif %}>{{ b.jar_id }} — {{ b.display_title }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-2 d-grid">
+                <button type="submit" class="btn btn-lime">Filter</button>
+            </div>
+        </form>
+    </div>
+
+    {% if tasks %}
+        <div class="soft-panel p-4 p-md-5">
+            <div class="table-responsive">
+                <table class="table table-editorial align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th scope="col">Due date</th>
+                            <th scope="col">Jar batch</th>
+                            <th scope="col">Task</th>
+                            <th scope="col">Status</th>
+                            <th scope="col" class="text-end">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for task in tasks %}
+                            <tr>
+                                <td class="small text-nowrap">
+                                    <div class="fw-semibold">{{ task.scheduled_date|date:"M j, Y" }}</div>
+                                    {% if task.is_overdue %}
+                                        <span class="badge text-bg-danger rounded-pill mt-1">Overdue</span>
+                                    {% elif task.is_due_today %}
+                                        <span class="badge text-bg-warning rounded-pill mt-1">Due today</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <a href="{% url 'batch_detail' task.batch.pk %}" class="fw-semibold text-decoration-none">{{ task.batch.jar_id }}</a>
+                                    <div class="small text-secondary">{{ task.batch.ferment_type.name }}</div>
+                                </td>
+                                <td>
+                                    <div class="fw-semibold">{{ task.task_type }}</div>
+                                    {% if task.notes %}
+                                        <div class="small text-secondary">{{ task.notes }}</div>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <span class="badge rounded-pill {% if task.status == 'COMPLETED' %}btn-lime{% else %}profile-role{% endif %}">
+                                        {{ task.get_status_display }}
+                                    </span>
+                                    {% if task.completed_at %}
+                                        <div class="small text-secondary mt-1">{{ task.completed_at|date:"M j, g:i A" }}</div>
+                                    {% endif %}
+                                </td>
+                                <td class="text-end text-nowrap">
+                                    <div class="d-inline-flex gap-2">
+                                        <form method="post" action="{% url 'task_toggle' task.pk %}" class="m-0">
+                                            {% csrf_token %}
+                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                            <button type="submit" class="btn btn-sm {% if task.status == 'COMPLETED' %}btn-outline-theme{% else %}btn-lime{% endif %} rounded-pill px-3">
+                                                {% if task.status == 'COMPLETED' %}Reopen{% else %}Mark done{% endif %}
+                                            </button>
+                                        </form>
+                                        <a href="{% url 'task_delete' task.pk %}" class="btn btn-sm btn-quiet">Delete</a>
+                                    </div>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    {% else %}
+        <div class="soft-panel p-5 text-center">
+            <div class="eyebrow">No tasks found</div>
+            <h2 class="h3 mt-2 mb-2">Nothing matching this schedule filter.</h2>
+            <p class="text-secondary mb-4">Log a new jar batch to auto-generate burping and check-in tasks, or switch filters above.</p>
+            <a href="{% url 'batch_create' %}" class="btn btn-lime">+ Log new batch <span aria-hidden="true">↗</span></a>
+        </div>
+    {% endif %}
+</section>
+{% endblock %}

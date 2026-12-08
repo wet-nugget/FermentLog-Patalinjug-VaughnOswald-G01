@@ -43,6 +43,63 @@
     <div class="soft-panel mt-4 p-4 p-md-5">
         <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-2 mb-4">
             <div>
+                <div class="eyebrow">Daily care &amp; maturity alerts</div>
+                <h2 class="h3 mt-2 mb-1">Upcoming tasks &amp; ready jars</h2>
+                <p class="text-secondary mb-0">
+                    {{ overdue_task_count }} overdue · {{ due_today_task_count }} due today · {{ pending_task_count }} total pending
+                </p>
+            </div>
+            <a href="{% url 'task_list' %}" class="btn btn-outline-theme rounded-pill px-4">Open task schedule</a>
+        </div>
+
+        {% if ready_batches %}
+            {% for ready in ready_batches %}
+                <div class="alert alert-success message-alert d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3" role="status">
+                    <span>✦ <strong>{{ ready.jar_id }}</strong> ({{ ready.display_title }}) reached its {{ ready.target_duration_days }}-day fermentation target and is ready to review.</span>
+                    <a href="{% url 'batch_detail' ready.pk %}" class="btn btn-sm btn-lime">Inspect jar</a>
+                </div>
+            {% endfor %}
+        {% endif %}
+
+        {% if upcoming_tasks %}
+            <div class="row g-3">
+                {% for task in upcoming_tasks %}
+                    <div class="col-md-6">
+                        <div class="culture-tile p-3 h-100 d-flex justify-content-between align-items-center gap-3">
+                            <div>
+                                <div class="d-flex align-items-center gap-2 mb-1">
+                                    <span class="badge rounded-pill profile-role">{{ task.batch.jar_id }}</span>
+                                    {% if task.is_overdue %}
+                                        <span class="badge text-bg-danger rounded-pill">Overdue</span>
+                                    {% elif task.is_due_today %}
+                                        <span class="badge text-bg-warning rounded-pill">Due today</span>
+                                    {% else %}
+                                        <span class="small text-secondary">{{ task.scheduled_date|date:"M j" }}</span>
+                                    {% endif %}
+                                </div>
+                                <div class="fw-semibold">{{ task.task_type }}</div>
+                                <div class="small text-secondary">{{ task.batch.ferment_type.name }} · {{ task.scheduled_date|date:"M j, Y" }}</div>
+                            </div>
+                            <form method="post" action="{% url 'task_toggle' task.pk %}" class="m-0 flex-shrink-0">
+                                {% csrf_token %}
+                                <input type="hidden" name="next" value="{% url 'fermenter_dashboard' %}">
+                                <button type="submit" class="btn btn-sm btn-lime rounded-pill px-3">Mark done</button>
+                            </form>
+                        </div>
+                    </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <div class="culture-tile p-4 text-center">
+                <div class="fw-semibold mb-1">All caught up for the next 3 days</div>
+                <p class="small text-secondary mb-0">No overdue or upcoming maintenance actions on your active bench.</p>
+            </div>
+        {% endif %}
+    </div>
+
+    <div class="soft-panel mt-4 p-4 p-md-5">
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-2 mb-4">
+            <div>
                 <div class="eyebrow">Your active bench</div>
                 <h2 class="h3 mt-2 mb-1">Active &amp; cold storage jars</h2>
                 <p class="text-secondary mb-0">Quick look at the vessels currently progressing in your private inventory.</p>
@@ -57,12 +114,20 @@
                             <div>
                                 <div class="d-flex justify-content-between align-items-center mb-2">
                                     <span class="badge rounded-pill profile-role">{{ batch.jar_id }}</span>
-                                    <span class="small text-secondary">{{ batch.get_status_display }}</span>
+                                    <div class="d-flex align-items-center gap-1">
+                                        {% if batch.is_ready_for_transition %}
+                                            <span class="badge rounded-pill btn-lime">Ready</span>
+                                        {% endif %}
+                                        <span class="small text-secondary">{{ batch.get_status_display }}</span>
+                                    </div>
                                 </div>
                                 <div class="fw-semibold">{{ batch.display_title }}</div>
                                 <div class="small text-secondary">{{ batch.ferment_type.name }} · {{ batch.jar_capacity }} mL</div>
-                                <div class="small text-secondary mt-2">
+                                <div class="small text-secondary mt-2 mb-1">
                                     Day {{ batch.elapsed_days }} of {{ batch.target_duration_days }} ({{ batch.progress_percent }}%)
+                                </div>
+                                <div class="batch-progress" role="progressbar" aria-valuenow="{{ batch.progress_percent }}" aria-valuemin="0" aria-valuemax="100">
+                                    <div class="batch-progress-fill" style="width: {{ batch.progress_percent }}%;"></div>
                                 </div>
                             </div>
                             <div class="mt-3">

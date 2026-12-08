@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import FermentType, JarBatch, RatioTemplate
+from .models import FermentType, InspectionLog, JarBatch, MaintenanceTask, RatioTemplate
 
 
 @admin.register(FermentType)
@@ -39,3 +39,24 @@ class JarBatchAdmin(admin.ModelAdmin):
     )
     list_filter = ("status", "is_archived", "ferment_type", "vessel_material")
     search_fields = ("jar_id", "batch_name", "user__username", "ferment_type__name")
+
+
+@admin.register(MaintenanceTask)
+class MaintenanceTaskAdmin(admin.ModelAdmin):
+    list_display = ("task_type", "batch", "scheduled_date", "status", "is_auto_generated")
+    list_filter = ("status", "is_auto_generated")
+    search_fields = ("task_type", "batch__jar_id", "batch__user__username")
+
+
+@admin.register(InspectionLog)
+class InspectionLogAdmin(admin.ModelAdmin):
+    list_display = (
+        "batch",
+        "inspection_date",
+        "ph_reading",
+        "flavor_profile",
+        "is_final",
+        "bottling_date",
+    )
+    list_filter = ("is_final", "inspection_date")
+    search_fields = ("batch__jar_id", "flavor_profile", "visual_notes")

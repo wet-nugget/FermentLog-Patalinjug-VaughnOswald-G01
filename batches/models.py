@@ -416,3 +416,202 @@ class JarBatch(models.Model):
 
     def __str__(self) -> str:
         return f"{self.jar_id} — {self.ferment_type.name} ({self.get_status_display()})"
+
+
+class MaintenanceTask(models.Model):
+    """Scheduled or ad-hoc maintenance action associated with a JarBatch."""
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        COMPLETED = "COMPLETED", "Completed"
+
+    batch = models.ForeignKey(
+        JarBatch,
+        on_delete=models.CASCADE,
+        related_name="maintenance_tasks",
+    )
+    task_type = models.CharField(
+        max_length=100,
+        help_text="Action such as Burp CO2, Feed culture, or Move to cold storage.",
+    )
+    scheduled_date = models.DateField()
+    completed_at = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    notes = models.TextField(blank=True)
+    is_auto_generated = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "maintenance_tasks"
+        ordering = ["scheduled_date", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=["PENDING", "COMPLETED"]),
+                name="valid_maintenance_task_status",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="COMPLETED", completed_at__isnull=False)
+                    | models.Q(status="PENDING", completed_at__isnull=True)
+                ),
+                name="maintenance_task_completed_at_status_rule",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        self.task_type = (self.task_type or "").strip()
+        if not self.task_type:
+            errors["task_type"] = "Enter a maintenance task description."
+
+        if (
+            self.batch_id
+            and self.scheduled_date
+            and self.batch.start_date
+            and self.scheduled_date < self.batch.start_date
+        ):
+            errors["scheduled_date"] = (
+                "Scheduled date cannot be earlier than the batch start date."
+            )
+
+        if self.status == self.Status.COMPLETED and not self.completed_at:
+            errors["completed_at"] = (
+                "Completion timestamp is required when marking a task Completed."
+            )
+        elif self.status == self.Status.PENDING and self.completed_at is not None:
+            errors["completed_at"] = (
+                "Pending tasks cannot have a completion timestamp."
+            )
+
+        if errors:
+            raise ValidationError(errors)
+
+    @property
+    def is_overdue(self) -> bool:
+        return (
+            self.status == self.Status.PENDING
+            and self.scheduled_date < timezone.localdate()
+        )
+
+    @property
+    def is_due_today(self) -> bool:
+        return (
+            self.status == self.Status.PENDING
+            and self.scheduled_date == timezone.localdate()
+        )
+
+    def __str__(self) -> str:
+        return f"{self.batch.jar_id} · {self.task_type} ({self.scheduled_date})"
+
+
+class InspectionLog(models.Model):
+    """Periodic pH, flavor, visual inspection, and bottling record for a JarBatch."""
+
+    batch = models.ForeignKey(
+        JarBatch,
+        on_delete=models.CASCADE,
+        related_name="inspection_logs",
+    )
+    inspection_date = models.DateField(default=timezone.localdate)
+    ph_reading = models.DecimalField(
+        max_digits=4,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0.00")), MaxValueValidator(Decimal("14.00"))],
+        help_text="Optional pH meter/strip reading (0.00–14.00).",
+    )
+    flavor_profile = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="e.g. Bright, tangy, crisp, mildly effervescent",
+    )
+    visual_notes = models.TextField(
+        blank=True,
+        help_text="Brine clarity, bubble activity, pellicle health, or surface notes.",
+    )
+    bottling_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text="Required when marking this inspection as final / bottled.",
+    )
+    is_final = models.BooleanField(
+        default=False,
+        help_text="Check if this is the final tasting/bottling inspection.",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "inspection_logs"
+        ordering = ["-inspection_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(ph_reading__isnull=True)
+                    | (models.Q(ph_reading__gte=0) & models.Q(ph_reading__lte=14))
+                ),
+                name="inspection_ph_range",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        today = timezone.localdate()
+
+        self.flavor_profile = (self.flavor_profile or "").strip()
+        self.visual_notes = (self.visual_notes or "").strip()
+
+        if self.inspection_date:
+            if self.inspection_date > today:
+                errors["inspection_date"] = "Inspection date cannot be in the future."
+            elif (
+                self.batch_id
+                and self.batch.start_date
+                and self.inspection_date < self.batch.start_date
+            ):
+                errors["inspection_date"] = (
+                    "Inspection date cannot be earlier than the batch start date."
+                )
+
+        if self.ph_reading is not None and (
+            self.ph_reading < Decimal("0.00") or self.ph_reading > Decimal("14.00")
+        ):
+            errors["ph_reading"] = "pH reading must be between 0.00 and 14.00."
+
+        if self.bottling_date:
+            if self.bottling_date > today:
+                errors["bottling_date"] = "Bottling date cannot be in the future."
+            elif (
+                self.batch_id
+                and self.batch.start_date
+                and self.bottling_date < self.batch.start_date
+            ):
+                errors["bottling_date"] = (
+                    "Bottling date cannot be earlier than the batch start date."
+                )
+
+        if self.is_final and not self.bottling_date:
+            errors["bottling_date"] = (
+                "Bottling date is required when marking a final inspection."
+            )
+
+        if (
+            self.ph_reading is None
+            and not self.flavor_profile
+            and not self.visual_notes
+        ):
+            errors["__all__"] = (
+                "Record at least a pH reading, flavor profile, or visual observation."
+            )
+
+        if errors:
+            raise ValidationError(errors)
+
+    def __str__(self) -> str:
+        return f"{self.batch.jar_id} · Inspection ({self.inspection_date})"

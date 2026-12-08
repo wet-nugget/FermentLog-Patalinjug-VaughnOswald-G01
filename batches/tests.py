@@ -13,7 +13,7 @@ from django.utils import timezone
 from accounts.models import CustomUser
 
 from .calculations import calculate_batch_ratios
-from .models import FermentType, JarBatch, RatioTemplate
+from .models import FermentType, InspectionLog, JarBatch, MaintenanceTask, RatioTemplate
 
 
 class RatioCalculatorTests(TestCase):
@@ -1134,3 +1134,495 @@ class ErrorHandlingAndIntegrityTests(TestCase):
         self.assertEqual(list_resp.status_code, 200)
         self.assertNotContains(list_resp, xss_script)
         self.assertContains(list_resp, "&lt;script&gt;alert(1)&lt;/script&gt;")
+
+
+class MaintenanceTaskTests(TestCase):
+    """Auto-generation, safe regeneration, POST-only toggles, validation, and IDOR checks."""
+
+    def setUp(self):
+        self.password = "BrineBatch!2026"
+        self.owner = CustomUser.objects.create_user(
+            username="task_owner",
+            email="task_owner@fermentlog.test",
+            password=self.password,
+            first_name="Task",
+            last_name="Owner",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.other = CustomUser.objects.create_user(
+            username="task_other",
+            email="task_other@fermentlog.test",
+            password=self.password,
+            first_name="Other",
+            last_name="User",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.admin = CustomUser.objects.create_user(
+            username="task_admin",
+            email="task_admin@fermentlog.test",
+            password=self.password,
+            first_name="Task",
+            last_name="Admin",
+            role=CustomUser.Role.ADMIN,
+        )
+        self.sauerkraut = FermentType.objects.get(name="Sauerkraut")
+
+    def test_batch_create_auto_generates_schedule_and_start_date_edit_preserves_completed(self):
+        self.client.force_login(self.owner)
+        start = timezone.localdate() - timedelta(days=4)
+        create_resp = self.client.post(
+            reverse("batch_create"),
+            {
+                "jar_id": "TASK-01",
+                "batch_name": "Scheduled Kraut",
+                "ferment_type": self.sauerkraut.pk,
+                "jar_capacity": "1000.00",
+                "vessel_material": "Glass Mason Jar",
+                "start_date": start.isoformat(),
+                "target_duration_days": "14",
+                "salt_ratio": "2.20",
+                "status": JarBatch.Status.FERMENTING,
+            },
+        )
+        batch = JarBatch.objects.get(user=self.owner, jar_id="TASK-01")
+        self.assertRedirects(create_resp, reverse("batch_detail", kwargs={"pk": batch.pk}))
+        self.assertGreaterEqual(batch.maintenance_tasks.count(), 6)
+
+        # Complete the first task and verify editing start_date keeps completed tasks intact
+        first_task = batch.maintenance_tasks.order_by("scheduled_date").first()
+        toggle_resp = self.client.post(
+            reverse("task_toggle", kwargs={"pk": first_task.pk}),
+            {"next": reverse("task_list")},
+        )
+        self.assertRedirects(toggle_resp, reverse("task_list"))
+        first_task.refresh_from_db()
+        self.assertEqual(first_task.status, MaintenanceTask.Status.COMPLETED)
+        self.assertIsNotNone(first_task.completed_at)
+
+        new_start = start - timedelta(days=2)
+        edit_resp = self.client.post(
+            reverse("batch_edit", kwargs={"pk": batch.pk}),
+            {
+                "jar_id": "TASK-01",
+                "batch_name": "Scheduled Kraut",
+                "ferment_type": self.sauerkraut.pk,
+                "jar_capacity": "1000.00",
+                "vessel_material": "Glass Mason Jar",
+                "start_date": new_start.isoformat(),
+                "target_duration_days": "14",
+                "salt_ratio": "2.20",
+                "status": JarBatch.Status.FERMENTING,
+            },
+        )
+        self.assertRedirects(edit_resp, reverse("batch_detail", kwargs={"pk": batch.pk}))
+        self.assertTrue(
+            batch.maintenance_tasks.filter(
+                pk=first_task.pk, status=MaintenanceTask.Status.COMPLETED
+            ).exists()
+        )
+        self.assertTrue(
+            batch.maintenance_tasks.filter(
+                status=MaintenanceTask.Status.PENDING,
+                scheduled_date=new_start + timedelta(days=14),
+            ).exists()
+        )
+
+    def test_manual_task_validation_and_delete_confirmation(self):
+        self.client.force_login(self.owner)
+        start = timezone.localdate() - timedelta(days=5)
+        batch = JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=self.sauerkraut,
+            jar_id="TASK-VAL",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=start,
+            target_duration_days=14,
+            status=JarBatch.Status.FERMENTING,
+            salt_ratio=Decimal("2.20"),
+        )
+
+        # Reject blank task_type and scheduled_date before batch.start_date
+        bad_resp = self.client.post(
+            reverse("task_create", kwargs={"batch_pk": batch.pk}),
+            {
+                "task_type": "   ",
+                "scheduled_date": (start - timedelta(days=1)).isoformat(),
+            },
+        )
+        self.assertEqual(bad_resp.status_code, 200)
+        self.assertEqual(batch.maintenance_tasks.count(), 0)
+
+        good_resp = self.client.post(
+            reverse("task_create", kwargs={"batch_pk": batch.pk}),
+            {
+                "task_type": "Skim surface brine",
+                "scheduled_date": timezone.localdate().isoformat(),
+                "notes": "Check weight stone placement",
+            },
+        )
+        self.assertRedirects(good_resp, reverse("batch_detail", kwargs={"pk": batch.pk}))
+        task = batch.maintenance_tasks.get(task_type="Skim surface brine")
+        self.assertFalse(task.is_auto_generated)
+
+        # GET on task_delete renders confirmation; POST deletes it
+        del_get = self.client.get(reverse("task_delete", kwargs={"pk": task.pk}))
+        self.assertEqual(del_get.status_code, 200)
+        self.assertTemplateUsed(del_get, "batches/task_confirm_delete.html")
+        del_post = self.client.post(reverse("task_delete", kwargs={"pk": task.pk}))
+        self.assertRedirects(del_post, reverse("batch_detail", kwargs={"pk": batch.pk}))
+        self.assertFalse(MaintenanceTask.objects.filter(pk=task.pk).exists())
+
+    def test_task_access_control_post_only_and_idor(self):
+        batch = JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=self.sauerkraut,
+            jar_id="TASK-SEC",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=timezone.localdate() - timedelta(days=2),
+            target_duration_days=14,
+            status=JarBatch.Status.FERMENTING,
+            salt_ratio=Decimal("2.20"),
+        )
+        task = MaintenanceTask.objects.create(
+            batch=batch,
+            task_type="Burp jar",
+            scheduled_date=timezone.localdate(),
+        )
+
+        # Anonymous redirected to login
+        self.assertRedirects(
+            self.client.get(reverse("task_list")),
+            f"{reverse('login')}?next={reverse('task_list')}",
+        )
+
+        # Admin blocked (403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(reverse("task_list")).status_code, 403)
+
+        # Another fermenter blocked (403) on create, toggle, delete, regenerate
+        self.client.force_login(self.other)
+        self.assertEqual(
+            self.client.get(reverse("task_create", kwargs={"batch_pk": batch.pk})).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(reverse("task_toggle", kwargs={"pk": task.pk})).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(reverse("task_delete", kwargs={"pk": task.pk})).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse("batch_regenerate_tasks", kwargs={"pk": batch.pk})
+            ).status_code,
+            403,
+        )
+
+        # Owner GET to POST-only endpoints returns 405
+        self.client.force_login(self.owner)
+        self.assertEqual(
+            self.client.get(reverse("task_toggle", kwargs={"pk": task.pk})).status_code,
+            405,
+        )
+        self.assertEqual(
+            self.client.get(
+                reverse("batch_regenerate_tasks", kwargs={"pk": batch.pk})
+            ).status_code,
+            405,
+        )
+
+
+class InspectionLogTests(TestCase):
+    """Taste & inspection CRUD, pH/date/final validation, batch completion sync, and IDOR."""
+
+    def setUp(self):
+        self.password = "BrineBatch!2026"
+        self.owner = CustomUser.objects.create_user(
+            username="insp_owner",
+            email="insp_owner@fermentlog.test",
+            password=self.password,
+            first_name="Insp",
+            last_name="Owner",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.other = CustomUser.objects.create_user(
+            username="insp_other",
+            email="insp_other@fermentlog.test",
+            password=self.password,
+            first_name="Other",
+            last_name="User",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.admin = CustomUser.objects.create_user(
+            username="insp_admin",
+            email="insp_admin@fermentlog.test",
+            password=self.password,
+            first_name="Insp",
+            last_name="Admin",
+            role=CustomUser.Role.ADMIN,
+        )
+        self.sauerkraut = FermentType.objects.get(name="Sauerkraut")
+        self.start = timezone.localdate() - timedelta(days=8)
+        self.batch = JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=self.sauerkraut,
+            jar_id="INSP-01",
+            batch_name="Inspection Kraut",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=self.start,
+            target_duration_days=14,
+            status=JarBatch.Status.FERMENTING,
+            salt_ratio=Decimal("2.20"),
+        )
+
+    def test_inspection_crud_and_complete_batch_sync(self):
+        self.client.force_login(self.owner)
+        today = timezone.localdate()
+
+        create_resp = self.client.post(
+            reverse("inspection_create", kwargs={"batch_pk": self.batch.pk}),
+            {
+                "inspection_date": (today - timedelta(days=2)).isoformat(),
+                "ph_reading": "3.90",
+                "flavor_profile": "Crisp tang",
+                "visual_notes": "Clear brine and steady bubbles.",
+                "is_final": False,
+            },
+        )
+        self.assertRedirects(
+            create_resp, reverse("batch_detail", kwargs={"pk": self.batch.pk})
+        )
+        log = self.batch.inspection_logs.get()
+        self.assertEqual(log.ph_reading, Decimal("3.90"))
+
+        edit_resp = self.client.post(
+            reverse("inspection_edit", kwargs={"pk": log.pk}),
+            {
+                "inspection_date": today.isoformat(),
+                "ph_reading": "3.55",
+                "flavor_profile": "Balanced bright acidity",
+                "visual_notes": "Bottled in swing-top jars.",
+                "bottling_date": today.isoformat(),
+                "is_final": True,
+                "complete_batch": True,
+            },
+        )
+        self.assertRedirects(
+            edit_resp, reverse("batch_detail", kwargs={"pk": self.batch.pk})
+        )
+        log.refresh_from_db()
+        self.batch.refresh_from_db()
+        self.assertTrue(log.is_final)
+        self.assertEqual(self.batch.status, JarBatch.Status.COMPLETED)
+        self.assertEqual(self.batch.completion_date, today)
+
+        del_get = self.client.get(reverse("inspection_delete", kwargs={"pk": log.pk}))
+        self.assertEqual(del_get.status_code, 200)
+        self.assertTemplateUsed(del_get, "batches/inspection_confirm_delete.html")
+
+        del_post = self.client.post(reverse("inspection_delete", kwargs={"pk": log.pk}))
+        self.assertRedirects(
+            del_post, reverse("batch_detail", kwargs={"pk": self.batch.pk})
+        )
+        self.assertFalse(InspectionLog.objects.filter(pk=log.pk).exists())
+
+    def test_inspection_validation_rejects_bad_ph_dates_empty_and_missing_bottling(self):
+        self.client.force_login(self.owner)
+        today = timezone.localdate()
+
+        # Out-of-range pH, future date, and is_final without bottling_date
+        bad_resp = self.client.post(
+            reverse("inspection_create", kwargs={"batch_pk": self.batch.pk}),
+            {
+                "inspection_date": (today + timedelta(days=1)).isoformat(),
+                "ph_reading": "14.50",
+                "flavor_profile": "Too high",
+                "is_final": True,
+            },
+        )
+        self.assertEqual(bad_resp.status_code, 200)
+        self.assertEqual(self.batch.inspection_logs.count(), 0)
+
+        # Empty observations and date before batch start_date
+        empty_resp = self.client.post(
+            reverse("inspection_create", kwargs={"batch_pk": self.batch.pk}),
+            {
+                "inspection_date": (self.start - timedelta(days=1)).isoformat(),
+                "ph_reading": "",
+                "flavor_profile": "   ",
+                "visual_notes": "",
+            },
+        )
+        self.assertEqual(empty_resp.status_code, 200)
+        self.assertEqual(self.batch.inspection_logs.count(), 0)
+
+        # Model full_clean rejects negative pH
+        bad_model = InspectionLog(
+            batch=self.batch,
+            inspection_date=today,
+            ph_reading=Decimal("-0.50"),
+            flavor_profile="Sharp",
+        )
+        with self.assertRaises(ValidationError):
+            bad_model.full_clean()
+
+    def test_inspection_access_control_and_idor(self):
+        log = InspectionLog.objects.create(
+            batch=self.batch,
+            inspection_date=timezone.localdate(),
+            ph_reading=Decimal("4.00"),
+            flavor_profile="Mild tang",
+        )
+
+        # Anonymous redirected
+        create_url = reverse("inspection_create", kwargs={"batch_pk": self.batch.pk})
+        self.assertRedirects(
+            self.client.get(create_url),
+            f"{reverse('login')}?next={create_url}",
+        )
+
+        # Admin blocked (403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(create_url).status_code, 403)
+
+        # Other fermenter blocked (403) on create/edit/delete
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(create_url).status_code, 403)
+        self.assertEqual(
+            self.client.get(reverse("inspection_edit", kwargs={"pk": log.pk})).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse("inspection_delete", kwargs={"pk": log.pk})
+            ).status_code,
+            403,
+        )
+
+
+class BatchReportsTests(TestCase):
+    """Owner-scoped summary report analytics, empty states, and role access."""
+
+    def setUp(self):
+        self.password = "BrineBatch!2026"
+        self.owner = CustomUser.objects.create_user(
+            username="rep_owner",
+            email="rep_owner@fermentlog.test",
+            password=self.password,
+            first_name="Report",
+            last_name="Owner",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.other = CustomUser.objects.create_user(
+            username="rep_other",
+            email="rep_other@fermentlog.test",
+            password=self.password,
+            first_name="Other",
+            last_name="User",
+            role=CustomUser.Role.FERMENTER,
+        )
+        self.admin = CustomUser.objects.create_user(
+            username="rep_admin",
+            email="rep_admin@fermentlog.test",
+            password=self.password,
+            first_name="Rep",
+            last_name="Admin",
+            role=CustomUser.Role.ADMIN,
+        )
+        self.sauerkraut = FermentType.objects.get(name="Sauerkraut")
+
+    def test_reports_empty_state_and_role_restrictions(self):
+        url = reverse("batch_reports")
+        self.assertRedirects(self.client.get(url), f"{reverse('login')}?next={url}")
+
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+        self.client.force_login(self.owner)
+        resp = self.client.get(url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["total_batches"], 0)
+        self.assertEqual(resp.context["completion_rate"], 0.0)
+        self.assertIsNone(resp.context["avg_duration_days"])
+        self.assertIsNone(resp.context["avg_ph"])
+
+    def test_reports_computes_owner_scoped_metrics_and_excludes_other_users(self):
+        today = timezone.localdate()
+        completed_batch = JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=self.sauerkraut,
+            jar_id="REP-01",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=today - timedelta(days=12),
+            target_duration_days=10,
+            status=JarBatch.Status.COMPLETED,
+            completion_date=today - timedelta(days=2),
+            salt_ratio=Decimal("2.20"),
+        )
+        JarBatch.objects.create(
+            user=self.owner,
+            ferment_type=self.sauerkraut,
+            jar_id="REP-02",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=today - timedelta(days=3),
+            target_duration_days=14,
+            status=JarBatch.Status.FERMENTING,
+            salt_ratio=Decimal("2.20"),
+        )
+        InspectionLog.objects.create(
+            batch=completed_batch,
+            inspection_date=today - timedelta(days=2),
+            ph_reading=Decimal("3.40"),
+            flavor_profile="Crisp, Tangy",
+            bottling_date=today - timedelta(days=2),
+            is_final=True,
+        )
+        MaintenanceTask.objects.create(
+            batch=completed_batch,
+            task_type="Final bottle",
+            scheduled_date=today - timedelta(days=2),
+            status=MaintenanceTask.Status.COMPLETED,
+            completed_at=timezone.now(),
+        )
+
+        # Other user's data must not bleed into owner's report
+        other_batch = JarBatch.objects.create(
+            user=self.other,
+            ferment_type=self.sauerkraut,
+            jar_id="OTHER-99",
+            jar_capacity=Decimal("1000.00"),
+            vessel_material="Glass Mason Jar",
+            start_date=today - timedelta(days=20),
+            target_duration_days=20,
+            status=JarBatch.Status.COMPLETED,
+            completion_date=today,
+            salt_ratio=Decimal("2.20"),
+        )
+        InspectionLog.objects.create(
+            batch=other_batch,
+            inspection_date=today,
+            ph_reading=Decimal("9.90"),
+            flavor_profile="Secret Other Flavor",
+            bottling_date=today,
+            is_final=True,
+        )
+
+        self.client.force_login(self.owner)
+        resp = self.client.get(reverse("batch_reports"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["total_batches"], 2)
+        self.assertEqual(resp.context["completed_count"], 1)
+        self.assertEqual(resp.context["completion_rate"], 50.0)
+        self.assertEqual(resp.context["avg_duration_days"], 10.0)
+        self.assertEqual(resp.context["avg_ph"], Decimal("3.40"))
+        self.assertEqual(resp.context["task_completion_rate"], 100.0)
+        self.assertContains(resp, "Crisp")
+        self.assertNotContains(resp, "Secret Other Flavor")
+        self.assertNotContains(resp, "OTHER-99")

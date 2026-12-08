@@ -129,5 +129,129 @@
             </div>
         </div>
     </div>
+
+    <div class="soft-panel mt-4 p-4 p-md-5">
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3 mb-4">
+            <div>
+                <div class="eyebrow">Maintenance scheduler</div>
+                <h2 class="h3 mt-2 mb-1">Care schedule ({{ pending_task_count }} pending · {{ completed_task_count }} done)</h2>
+                <p class="text-secondary mb-0">Auto-generated from {{ batch.ferment_type.name }} start date and target duration.</p>
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+                <a href="{% url 'task_create' batch.pk %}" class="btn btn-lime btn-sm">+ Add task <span aria-hidden="true">↗</span></a>
+                <form method="post" action="{% url 'batch_regenerate_tasks' batch.pk %}" class="m-0">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-outline-theme btn-sm rounded-pill px-3">Refresh schedule</button>
+                </form>
+            </div>
+        </div>
+        {% if maintenance_tasks %}
+            <div class="table-responsive">
+                <table class="table table-editorial align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th scope="col">Date</th>
+                            <th scope="col">Action</th>
+                            <th scope="col">Status</th>
+                            <th scope="col" class="text-end">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for task in maintenance_tasks %}
+                            <tr>
+                                <td class="small text-nowrap">
+                                    <div class="fw-semibold">{{ task.scheduled_date|date:"M j, Y" }}</div>
+                                    {% if task.is_overdue %}
+                                        <span class="badge text-bg-danger rounded-pill mt-1">Overdue</span>
+                                    {% elif task.is_due_today %}
+                                        <span class="badge text-bg-warning rounded-pill mt-1">Due today</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <div class="fw-semibold">{{ task.task_type }}</div>
+                                    {% if task.notes %}
+                                        <div class="small text-secondary">{{ task.notes }}</div>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <span class="badge rounded-pill {% if task.status == 'COMPLETED' %}btn-lime{% else %}profile-role{% endif %}">
+                                        {{ task.get_status_display }}
+                                    </span>
+                                </td>
+                                <td class="text-end text-nowrap">
+                                    <div class="d-inline-flex gap-2">
+                                        <form method="post" action="{% url 'task_toggle' task.pk %}" class="m-0">
+                                            {% csrf_token %}
+                                            <input type="hidden" name="next" value="{% url 'batch_detail' batch.pk %}">
+                                            <button type="submit" class="btn btn-sm {% if task.status == 'COMPLETED' %}btn-outline-theme{% else %}btn-lime{% endif %} rounded-pill px-3">
+                                                {% if task.status == 'COMPLETED' %}Reopen{% else %}Mark done{% endif %}
+                                            </button>
+                                        </form>
+                                        <a href="{% url 'task_delete' task.pk %}" class="btn btn-sm btn-quiet">Delete</a>
+                                    </div>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <div class="culture-tile p-4 text-center">
+                <p class="small text-secondary mb-3">No maintenance tasks logged for this jar yet.</p>
+                <a href="{% url 'task_create' batch.pk %}" class="btn btn-lime btn-sm">+ Add first task</a>
+            </div>
+        {% endif %}
+    </div>
+
+    <div class="soft-panel mt-4 p-4 p-md-5">
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3 mb-4">
+            <div>
+                <div class="eyebrow">Taste &amp; inspection log</div>
+                <h2 class="h3 mt-2 mb-1">pH readings, flavor &amp; bottling history</h2>
+                <p class="text-secondary mb-0">Track sensory evolution, acidity checks, and final bottling notes.</p>
+            </div>
+            <a href="{% url 'inspection_create' batch.pk %}" class="btn btn-lime btn-sm">+ Log inspection <span aria-hidden="true">↗</span></a>
+        </div>
+        {% if inspection_logs %}
+            <div class="row g-3">
+                {% for log in inspection_logs %}
+                    <div class="col-md-6">
+                        <div class="culture-tile p-4 h-100 d-flex flex-column justify-content-between">
+                            <div>
+                                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                                    <span class="fw-semibold">{{ log.inspection_date|date:"M j, Y" }}</span>
+                                    <div class="d-flex align-items-center gap-2">
+                                        {% if log.ph_reading is not None %}
+                                            <span class="badge rounded-pill profile-role">pH {{ log.ph_reading }}</span>
+                                        {% endif %}
+                                        {% if log.is_final %}
+                                            <span class="badge rounded-pill btn-lime">Final · Bottled {{ log.bottling_date|date:"M j, Y" }}</span>
+                                        {% elif log.bottling_date %}
+                                            <span class="badge rounded-pill profile-role">Bottled {{ log.bottling_date|date:"M j, Y" }}</span>
+                                        {% endif %}
+                                    </div>
+                                </div>
+                                {% if log.flavor_profile %}
+                                    <div class="small mb-2"><strong>Flavor:</strong> {{ log.flavor_profile }}</div>
+                                {% endif %}
+                                {% if log.visual_notes %}
+                                    <p class="small text-secondary mb-0" style="white-space: pre-line;">{{ log.visual_notes }}</p>
+                                {% endif %}
+                            </div>
+                            <div class="d-flex gap-2 mt-3 pt-2 border-top">
+                                <a href="{% url 'inspection_edit' log.pk %}" class="btn btn-sm btn-outline-theme rounded-pill px-3">Edit</a>
+                                <a href="{% url 'inspection_delete' log.pk %}" class="btn btn-sm btn-quiet">Delete</a>
+                            </div>
+                        </div>
+                    </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <div class="culture-tile p-4 text-center">
+                <p class="small text-secondary mb-3">No pH readings or tasting inspections recorded for this jar yet.</p>
+                <a href="{% url 'inspection_create' batch.pk %}" class="btn btn-lime btn-sm">+ Record first inspection</a>
+            </div>
+        {% endif %}
+    </div>
 </section>
 {% endblock %}
