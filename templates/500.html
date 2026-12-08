@@ -62,17 +62,12 @@
             letter-spacing: -.055em;
         }
         .brand-mark {
-            display: inline-grid;
-            place-items: center;
+            display: block;
             width: 30px;
             height: 30px;
+            flex-shrink: 0;
             margin-right: .55rem;
-            background: var(--lime);
-            color: var(--lime-ink);
             border-radius: 9px;
-            font-size: .76rem;
-            letter-spacing: -.08em;
-            font-weight: 700;
         }
         main {
             flex: 1 0 auto;
@@ -154,7 +149,17 @@
     <header>
         <div class="wrap">
             <a class="brand" href="/">
-                <span class="brand-mark">FL</span>fermentlog
+                <svg class="brand-mark" width="30" height="30" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                    <rect x="0" y="0" width="64" height="64" rx="19.2" fill="#c5dfa0"/>
+                    <rect x="18.5" y="10" width="24" height="4.8" rx="1.8" fill="#29352e"/>
+                    <path d="M19.5 16.8 H41.5 V19.0 C41.5 21.4 45.5 22.8 45.5 26.2 V48.5 A5.5 5.5 0 0 1 40.0 54 H21.0 A5.5 5.5 0 0 1 15.5 48.5 V26.2 C15.5 22.8 19.5 21.4 19.5 19.0 Z" fill="#29352e"/>
+                    <path d="M18.5 37.2 C25.5 40.8 34.5 33.2 42.5 36.8 V48.2 A2.8 2.8 0 0 1 39.7 51 H21.3 A2.8 2.8 0 0 1 18.5 48.2 Z" fill="#c5dfa0"/>
+                    <circle cx="33.5" cy="31.2" r="2.7" fill="#c5dfa0"/>
+                    <circle cx="27.2" cy="27.2" r="2.0" fill="#c5dfa0"/>
+                    <circle cx="31.2" cy="22.8" r="1.4" fill="#c5dfa0"/>
+                    <path d="M44.2 18.8 C44.0 13.0 48.5 9.6 54.5 9.5 C54.2 15.5 50.2 19.2 44.2 18.8 Z" fill="#627756"/>
+                    <path d="M43.8 19.2 L50.8 12.8" stroke="#c5dfa0" stroke-width="1.35" stroke-linecap="round"/>
+                </svg>fermentlog
             </a>
         </div>
     </header>

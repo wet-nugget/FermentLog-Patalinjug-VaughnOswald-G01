@@ -5,6 +5,7 @@
     const moonIcon = themeToggle && themeToggle.querySelector('.theme-icon-moon');
 
     const applyTheme = (theme) => {
+        document.documentElement.setAttribute('data-theme', theme);
         body.setAttribute('data-theme', theme);
         if (themeToggle) {
             const nextTheme = theme === 'dark' ? 'light' : 'dark';
