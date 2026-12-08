@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from accounts.forms import apply_control_classes
 
-from .models import FermentType, JarBatch, RatioTemplate
+from .models import FermentType, JarBatch, MaintenanceTask, RatioTemplate
 
 MAX_JAR_CAPACITY_ML = Decimal("100000.00")
 MAX_DURATION_DAYS = 3650
@@ -234,6 +234,61 @@ class RatioTemplateForm(forms.ModelForm):
         super()._post_clean()
 
 
+class MaintenanceTaskForm(forms.ModelForm):
+    """Form for adding a custom maintenance task to an owner's jar batch."""
+
+    class Meta:
+        model = MaintenanceTask
+        fields = ("task_type", "scheduled_date", "notes")
+        widgets = {
+            "task_type": forms.TextInput(
+                attrs={"placeholder": "e.g. Burp CO2 & check brine level"}
+            ),
+            "scheduled_date": forms.DateInput(attrs={"type": "date"}),
+            "notes": forms.Textarea(
+                attrs={
+                    "rows": 3,
+                    "placeholder": "Optional reminder details or target check.",
+                }
+            ),
+        }
+
+    def __init__(self, *args, **kwargs):
+        self.batch = kwargs.pop("batch", None)
+        super().__init__(*args, **kwargs)
+        if self.batch is not None and not self.initial.get("scheduled_date"):
+            self.initial["scheduled_date"] = timezone.localdate()
+        self.fields["task_type"].label = "Task action"
+        self.fields["scheduled_date"].label = "Scheduled date"
+        apply_control_classes(self.fields)
+
+    def clean_task_type(self) -> str:
+        task_type = (self.cleaned_data.get("task_type") or "").strip()
+        if not task_type:
+            raise ValidationError("Enter a maintenance task description.")
+        return task_type
+
+    def clean_scheduled_date(self):
+        scheduled_date = self.cleaned_data.get("scheduled_date")
+        if (
+            scheduled_date
+            and self.batch is not None
+            and self.batch.start_date
+            and scheduled_date < self.batch.start_date
+        ):
+            raise ValidationError(
+                "Scheduled date cannot be earlier than the batch start date."
+            )
+        return scheduled_date
+
+    def _post_clean(self):
+        if self.errors:
+            return
+        if self.batch is not None:
+            self.instance.batch = self.batch
+        super()._post_clean()
+
+
 class JarBatchForm(forms.ModelForm):
     """Owner-scoped form for creating and editing fermentation jar batches."""
 
@@ -409,4 +464,59 @@ class JarBatchForm(forms.ModelForm):
     def _post_clean(self):
         if self.errors:
             return
+        super()._post_clean()
+
+
+class MaintenanceTaskForm(forms.ModelForm):
+    """Form for adding a custom maintenance task to an owner's jar batch."""
+
+    class Meta:
+        model = MaintenanceTask
+        fields = ("task_type", "scheduled_date", "notes")
+        widgets = {
+            "task_type": forms.TextInput(
+                attrs={"placeholder": "e.g. Burp CO2 & check brine level"}
+            ),
+            "scheduled_date": forms.DateInput(attrs={"type": "date"}),
+            "notes": forms.Textarea(
+                attrs={
+                    "rows": 3,
+                    "placeholder": "Optional reminder details or target check.",
+                }
+            ),
+        }
+
+    def __init__(self, *args, **kwargs):
+        self.batch = kwargs.pop("batch", None)
+        super().__init__(*args, **kwargs)
+        if self.batch is not None and not self.initial.get("scheduled_date"):
+            self.initial["scheduled_date"] = timezone.localdate()
+        self.fields["task_type"].label = "Task action"
+        self.fields["scheduled_date"].label = "Scheduled date"
+        apply_control_classes(self.fields)
+
+    def clean_task_type(self) -> str:
+        task_type = (self.cleaned_data.get("task_type") or "").strip()
+        if not task_type:
+            raise ValidationError("Enter a maintenance task description.")
+        return task_type
+
+    def clean_scheduled_date(self):
+        scheduled_date = self.cleaned_data.get("scheduled_date")
+        if (
+            scheduled_date
+            and self.batch is not None
+            and self.batch.start_date
+            and scheduled_date < self.batch.start_date
+        ):
+            raise ValidationError(
+                "Scheduled date cannot be earlier than the batch start date."
+            )
+        return scheduled_date
+
+    def _post_clean(self):
+        if self.errors:
+            return
+        if self.batch is not None:
+            self.instance.batch = self.batch
         super()._post_clean()

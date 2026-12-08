@@ -10,7 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from accounts.models import CustomUser
-from batches.models import FermentType, JarBatch, RatioTemplate
+from batches.models import FermentType, JarBatch, MaintenanceTask, RatioTemplate
 from fermentlog.settings import (
     _build_allowed_hosts,
     _build_csrf_trusted_origins,
@@ -169,10 +169,10 @@ class DashboardQueryEfficiencyAndMetricsTests(TestCase):
         self.client.force_login(self.fermenter)
         today = timezone.localdate()
 
-        # Seed initial extra active cultures and active batches
+        # Seed initial extra active cultures, active batches, and pending tasks
         for idx in range(1, 4):
             culture = self._create_culture_with_templates(idx)
-            JarBatch.objects.create(
+            batch = JarBatch.objects.create(
                 user=self.fermenter,
                 ferment_type=culture,
                 jar_id=f"PERF-{idx:02d}",
@@ -184,19 +184,41 @@ class DashboardQueryEfficiencyAndMetricsTests(TestCase):
                 status=JarBatch.Status.FERMENTING,
                 salt_ratio=Decimal("3.25"),
             )
+            MaintenanceTask.objects.create(
+                batch=batch,
+                task_type=f"Burp jar {idx}",
+                scheduled_date=today,
+            )
 
-        # Constant query count: session + user + batch aggregate + active batches + cultures + prefetched active templates
-        with self.assertNumQueries(6):
+        # Constant query count: session + user + batch aggregate + active batches + task aggregate + upcoming tasks + cultures + prefetched active templates
+        with self.assertNumQueries(8):
             first_resp = self.client.get(reverse("fermenter_dashboard"))
         self.assertEqual(first_resp.status_code, 200)
         self.assertContains(first_resp, "3.25% salt")
         self.assertNotContains(first_resp, "99.00% salt")
 
-        # Add 4 more cultures with both inactive and active templates; query count must stay flat at 6
+        # Add 4 more cultures and extra tasks; query count must stay flat at 8
         for idx in range(4, 8):
-            self._create_culture_with_templates(idx)
+            culture = self._create_culture_with_templates(idx)
+            batch = JarBatch.objects.create(
+                user=self.fermenter,
+                ferment_type=culture,
+                jar_id=f"PERF-{idx:02d}",
+                batch_name=f"Perf Batch {idx}",
+                jar_capacity=Decimal("1000.00"),
+                vessel_material="Glass Mason Jar",
+                start_date=today - timedelta(days=idx),
+                target_duration_days=14,
+                status=JarBatch.Status.FERMENTING,
+                salt_ratio=Decimal("3.25"),
+            )
+            MaintenanceTask.objects.create(
+                batch=batch,
+                task_type=f"Burp jar {idx}",
+                scheduled_date=today,
+            )
 
-        with self.assertNumQueries(6):
+        with self.assertNumQueries(8):
             second_resp = self.client.get(reverse("fermenter_dashboard"))
         self.assertEqual(second_resp.status_code, 200)
         self.assertContains(second_resp, "Culture 07")

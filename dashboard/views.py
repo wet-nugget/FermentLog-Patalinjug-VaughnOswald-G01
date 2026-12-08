@@ -1,11 +1,14 @@
+from datetime import timedelta
+
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
 from django.db.models import Count, Prefetch, Q
+from django.utils import timezone
 from django.views.generic import RedirectView, TemplateView
 
 from accounts.models import CustomUser
 from accounts.views import get_role_dashboard_url
-from batches.models import FermentType, JarBatch, RatioTemplate
+from batches.models import FermentType, JarBatch, MaintenanceTask, RatioTemplate
 
 
 class RoleRequiredMixin(LoginRequiredMixin):
@@ -65,8 +68,47 @@ class FermenterDashboardView(RoleRequiredMixin, TemplateView):
             cold_storage_count=Count("id", filter=Q(status=JarBatch.Status.COLD_STORAGE)),
             completed_batch_count=Count("id", filter=Q(status=JarBatch.Status.COMPLETED)),
         )
-        context["active_batches"] = active_batches[:6]
+        active_batches_list = list(active_batches[:6])
+        today = timezone.localdate()
+        task_qs = MaintenanceTask.objects.filter(
+            batch__user=user, batch__is_archived=False
+        )
+        task_counts = task_qs.aggregate(
+            overdue_task_count=Count(
+                "id",
+                filter=Q(
+                    status=MaintenanceTask.Status.PENDING,
+                    scheduled_date__lt=today,
+                ),
+            ),
+            due_today_task_count=Count(
+                "id",
+                filter=Q(
+                    status=MaintenanceTask.Status.PENDING,
+                    scheduled_date=today,
+                ),
+            ),
+            pending_task_count=Count(
+                "id",
+                filter=Q(status=MaintenanceTask.Status.PENDING),
+            ),
+        )
+        upcoming_tasks = list(
+            task_qs.select_related("batch", "batch__ferment_type")
+            .filter(
+                status=MaintenanceTask.Status.PENDING,
+                scheduled_date__lte=today + timedelta(days=3),
+            )
+            .order_by("scheduled_date", "id")[:6]
+        )
+
+        context["active_batches"] = active_batches_list
+        context["ready_batches"] = [
+            b for b in active_batches_list if b.is_ready_for_transition
+        ]
         context.update(batch_counts)
+        context.update(task_counts)
+        context["upcoming_tasks"] = upcoming_tasks
         context["standard_cultures"] = FermentType.objects.prefetch_related(
             Prefetch(
                 "ratio_templates",
